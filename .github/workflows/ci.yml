@@ -27,7 +27,7 @@ jobs:
         working-directory: forseti
         run: bash scripts/check-ascii-names.sh
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin, cache: maven, cache-dependency-path: "forseti/**/pom.xml\nforseti/.mvn/maven.config"}
+        with: {java-version: '17.0.21+9', distribution: temurin, cache: maven, cache-dependency-path: "forseti/**/pom.xml\nforseti/.mvn/maven.config"}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Package (core, cli), tests skipped here
@@ -111,7 +111,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Install the oracle
@@ -146,7 +146,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Install the oracle
@@ -185,7 +185,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Install the oracle
@@ -232,7 +232,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Install the oracle
@@ -307,7 +307,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin, cache: maven, cache-dependency-path: "forseti/**/pom.xml\nforseti/.mvn/maven.config"}
+        with: {java-version: '17.0.21+9', distribution: temurin, cache: maven, cache-dependency-path: "forseti/**/pom.xml\nforseti/.mvn/maven.config"}
       - name: Package the launcher and the engine path, tests skipped here
         working-directory: forseti
         run: mvn -B -ntp install -DskipTests
@@ -347,7 +347,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Install the oracle
@@ -384,7 +384,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Install the oracle
@@ -419,7 +419,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -455,7 +455,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: flink-engine, path: forseti}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -481,7 +481,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin}
+        with: {java-version: '17.0.21+9', distribution: temurin}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Install the oracle
@@ -518,7 +518,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: yggdrasil-iiot/tyr, path: tyr, ref: "${{ steps.pins.outputs.tyr }}"}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin, cache: maven, cache-dependency-path: "**/pom.xml\nforseti/.mvn/maven.config"}
+        with: {java-version: '17.0.21+9', distribution: temurin, cache: maven, cache-dependency-path: "**/pom.xml\nforseti/.mvn/maven.config"}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.18'}
       - name: Build Bifrost's gates CLI
@@ -556,7 +556,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin, cache: maven, cache-dependency-path: "**/pom.xml\n.mvn/maven.config"}
+        with: {java-version: '17.0.21+9', distribution: temurin, cache: maven, cache-dependency-path: "**/pom.xml\n.mvn/maven.config"}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '${{ matrix.python }}'}
       - run: python -m pip install -e "oracle[dev]"
