@@ -152,7 +152,7 @@ Every scenario is a committed scenario file with a committed lock (file digests 
 | `quiet-occupancy-control` | 16060 | 22484 | 5 | 35 | 0 | 75 | built at gate time |
 | `quiet-occupancy` | 16060 | 22484 | 5 | 34 | 0 | 75 | built at gate time |
 | `redelivery` | 15761 | 22066 | 5 | 33 | 0 | 73 | built at gate time |
-| `session` | 15755 | 22054 | 9 | 32 | 0 | 73 | built at gate time |
+| `session` | 15455 | 21754 | 21 | 38 | 0 | 79 | built at gate time |
 | `smoke-incident` | 7760 | 10864 | 5 | 2 | 1 | 53 | committed |
 | `smoke-plc` | 4060 | 10556 | 5 | 2 | 0 | 28 | committed |
 | `smoke` | 4060 | 5684 | 5 | 2 | 0 | 28 | committed |
