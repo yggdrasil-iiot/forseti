@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: yggdrasil-iiot/muninn, ref: "${{ steps.lock.outputs.muninn }}", path: muninn}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {java-version: '17.0.21', distribution: temurin, cache: maven, cache-dependency-path: forseti/pom.xml}
+        with: {java-version: '17.0.21+9', distribution: temurin, cache: maven, cache-dependency-path: forseti/pom.xml}
       # The upstream POMs leave the compiler, resources and jar plugin versions to Maven's defaults, so the locked jar bytes depend
       # on the Maven version: pin the one the lock was taken with, checked against the Apache SHA-512.
       - name: Maven 3.9.16

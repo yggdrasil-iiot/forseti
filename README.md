@@ -69,7 +69,7 @@ The gate starts the pinned Kafka image in Docker and removes it when it ends, ru
 
 ## Pins
 
-Java 17 (CI: Temurin 17.0.21), Python 3.13 (CI: 3.13.18), Jackson 2.17.2, java-json-canonicalization 1.1, Python rfc8785 0.1.4, jsonschema 4.26.0. Every harness run records its seed, fixture digests, pins, JCS library versions and offset ranges in `run.json`; every gate report records the manifest digest, the shard plan digest and the pins.
+Java 17 (CI: Temurin 17.0.21+9), Python 3.13 (CI: 3.13.18), Jackson 2.17.2, java-json-canonicalization 1.1, Python rfc8785 0.1.4, jsonschema 4.26.0. Every harness run records its seed, fixture digests, pins, JCS library versions and offset ranges in `run.json`; every gate report records the manifest digest, the shard plan digest and the pins.
 
 ## Step 3 completion gate
 
