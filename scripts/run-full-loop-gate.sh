@@ -6,10 +6,21 @@
 #       [--sim-jar build/live-jars/bifrost-sim.jar] [--muninn-jar build/live-jars/muninn.jar]
 #       [--bridge-hold <startMs>:<holdMs>] [--bridge-source-offset <ms>]
 #       [--kill-muninn <device>@<atMs>+<downMs>] [--host-offline <device>@<atMs>+<downMs>] [--tail-margin-ms 15000]
+#       [--mode pinned|candidate] [--definitions <recipe registry>] [--registry <hierarchy registry>] [--gates-jar <jar>]
 #
 # <device> is a path below the site (line2:station1:nutrunner1); <atMs> counts from the start of the drive. Injection 3 (a Bad
 # StatusCode) is a scenario's badStatus, not an option. The forseti jars (cli, bridge, loop) must be built (mvn install) and the
 # upstream jars built from the locked commits (scripts/build-live-jars.sh).
+#
+# --mode pinned (the default) runs the committed baseline: live/stack-lock.json, the jars in build/live-jars, the committed unsigned
+# definitions (fixtures/live/definitions) and the committed hierarchy registry (fixtures/live/registry); it takes no --definitions,
+# --registry or --gates-jar. --mode candidate runs the latest upstream: live/stack-lock.candidate.json, the jars in
+# build/live-jars-candidate (Bifrost's gates jar included, checked against the lock), the recipe publication registry --definitions
+# (required: the signed definitions scripts/prepare-signed-live-fixtures.sh wrote) and the hierarchy registry --registry (default
+# fixtures/live/registry). The two registries stay separate directories: Muninn reads the recipe and its publisher's keys and policy
+# from --definitions and the hierarchy and its signers' keys and policy from --registry; the device -> definition binding is the
+# committed fixtures/live/deployment.json. A candidate run writes to build/full-loop-candidate/ unless --out says otherwise and
+# keeps a copy of the signed definitions it ran (public key, policy, manifests, attestations) as evidence.
 #
 # Steps, in order: lock check -> compose up (healthy) -> image check -> fresh prefixed topics -> sim -> bridge (subscribed) -> one
 # Muninn per routed device, then the retained online STATE of each one's host -> every session up -> preflight -> drive (with the
@@ -31,13 +42,15 @@ cd "$ROOT"
 PLACEMENT=dedicated; SCENARIO=fixtures/live-scenarios/baseline.json; ATTRIBUTION=occupancy-join; OUT=""; PYTHON=python
 SIM_JAR=build/live-jars/bifrost-sim.jar; MUNINN_JAR=build/live-jars/muninn.jar
 BRIDGE_HOLD=""; BRIDGE_OFFSET=""; KILL_MUNINN=""; HOST_OFFLINE=""; TAIL_MARGIN_MS=15000
-usage() { sed -n '2,12p' "$0" >&2; exit 2; }
+MODE=pinned; DEFINITIONS_ARG=""; REGISTRY_ARG=""; GATES_JAR=""; SIM_JAR_ARG=""; MUNINN_JAR_ARG=""
+usage() { sed -n '2,23p' "$0" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || usage
   case "$1" in
     --placement) PLACEMENT="$2";; --scenario) SCENARIO="$2";; --attribution) ATTRIBUTION="$2";; --out) OUT="$2";; --python) PYTHON="$2";;
-    --sim-jar) SIM_JAR="$2";; --muninn-jar) MUNINN_JAR="$2";; --bridge-hold) BRIDGE_HOLD="$2";; --bridge-source-offset) BRIDGE_OFFSET="$2";;
+    --sim-jar) SIM_JAR_ARG="$2";; --muninn-jar) MUNINN_JAR_ARG="$2";; --bridge-hold) BRIDGE_HOLD="$2";; --bridge-source-offset) BRIDGE_OFFSET="$2";;
     --kill-muninn) KILL_MUNINN="$2";; --host-offline) HOST_OFFLINE="$2";; --tail-margin-ms) TAIL_MARGIN_MS="$2";;
+    --mode) MODE="$2";; --definitions) DEFINITIONS_ARG="$2";; --registry) REGISTRY_ARG="$2";; --gates-jar) GATES_JAR="$2";;
     *) usage;;
   esac
   shift 2
@@ -51,10 +64,31 @@ for v in "$KILL_MUNINN" "$HOST_OFFLINE"; do
   [ -z "$v" ] || [[ "$v" =~ ^[A-Za-z0-9_:-]+@[0-9]+\+[1-9][0-9]*$ ]] || { echo "run-full-loop-gate: an injection is <device>@<atMs>+<downMs>, not $v" >&2; exit 2; }
 done
 [[ "$TAIL_MARGIN_MS" =~ ^[0-9]+$ ]] || { echo "run-full-loop-gate: --tail-margin-ms is an integer" >&2; exit 2; }
+case "$MODE" in
+  pinned)
+    [ -z "$DEFINITIONS_ARG$REGISTRY_ARG$GATES_JAR" ] || { echo "run-full-loop-gate: --definitions, --registry and --gates-jar are for --mode candidate" >&2; exit 2; }
+    ;;
+  candidate)
+    SIM_JAR=build/live-jars-candidate/bifrost-sim.jar; MUNINN_JAR=build/live-jars-candidate/muninn.jar
+    GATES_JAR="${GATES_JAR:-build/live-jars-candidate/bifrost-gates.jar}"
+    [ -n "$DEFINITIONS_ARG" ] || { echo "run-full-loop-gate: --mode candidate needs --definitions (scripts/prepare-signed-live-fixtures.sh)" >&2; exit 2; }
+    REGISTRY_ARG="${REGISTRY_ARG:-fixtures/live/registry}"
+    for f in recipe identity/authorized-keys.jsonl identity/activation-policy.json; do
+      [ -e "$DEFINITIONS_ARG/$f" ] || { echo "run-full-loop-gate: --definitions $DEFINITIONS_ARG has no $f" >&2; exit 2; }
+    done
+    for f in mappings/heads identity/authorized-keys.jsonl identity/activation-policy.json; do
+      [ -e "$REGISTRY_ARG/$f" ] || { echo "run-full-loop-gate: --registry $REGISTRY_ARG has no $f" >&2; exit 2; }
+    done
+    [ "$(cd "$DEFINITIONS_ARG" && pwd)" != "$(cd "$REGISTRY_ARG" && pwd)" ] \
+      || { echo "run-full-loop-gate: the recipe registry (--definitions) and the hierarchy registry (--registry) must be separate directories" >&2; exit 2; }
+    ;;
+  *) echo "run-full-loop-gate: --mode is pinned or candidate" >&2; exit 2;;
+esac
+SIM_JAR="${SIM_JAR_ARG:-$SIM_JAR}"; MUNINN_JAR="${MUNINN_JAR_ARG:-$MUNINN_JAR}"
 
 RUN_ID="$(date -u +%Y%m%dt%H%M%Sz)"
 NAME="$(basename "$SCENARIO" .json)"
-OUT="${OUT:-build/full-loop/$RUN_ID-$PLACEMENT-$NAME}"
+if [ "$MODE" = candidate ]; then OUT="${OUT:-build/full-loop-candidate/$RUN_ID-$PLACEMENT-$NAME}"; else OUT="${OUT:-build/full-loop/$RUN_ID-$PLACEMENT-$NAME}"; fi
 if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then echo "run-full-loop-gate: $OUT exists and is not empty" >&2; exit 2; fi
 mkdir -p "$OUT/logs" "$OUT/pids"
 PREFIX="run-$RUN_ID."
@@ -65,6 +99,14 @@ MQTT="tcp://localhost:$MQTT_PORT"; KAFKA="localhost:$KAFKA_PORT"; OPCUA="opc.tcp
 COMPOSE=(docker compose -f live/docker-compose.yml -p "$PROJECT")
 LOCK=live/stack-lock.json
 REGISTRY=fixtures/live/registry; DEFINITIONS=fixtures/live/definitions; ROUTING="fixtures/live/routing/$PLACEMENT.json"
+# The jars the stack check compares with the lock, and the explicit deployment binding of a candidate run (its definitions are not
+# next to fixtures/live/deployment.json). Both stay as they were in pinned mode.
+LOCK_JARS=(--jar "bifrost-sim=$SIM_JAR" --jar "muninn=$MUNINN_JAR"); DEPLOY=()
+if [ "$MODE" = candidate ]; then
+  LOCK=live/stack-lock.candidate.json
+  REGISTRY="$REGISTRY_ARG"; DEFINITIONS="$DEFINITIONS_ARG"
+  LOCK_JARS+=(--jar "bifrost-gates=$GATES_JAR"); DEPLOY=(--deployment fixtures/live/deployment.json)
+fi
 FORSETI=cli/target/forseti.jar; LOOP=loop/target/forseti-loop.jar; BRIDGE=bridge/target/forseti-bridge.jar
 JLOG=(-Dlogback.configurationFile=live/logback.xml)
 GROUP=line2
@@ -137,6 +179,11 @@ teardown() {
     printf '  "jars": {"bifrost-sim": "%s", "muninn": "%s", "forseti": "%s", "forseti-loop": "%s", "forseti-bridge": "%s"},\n' \
       "$(sha256sum "$SIM_JAR" 2>/dev/null | cut -c1-64)" "$(sha256sum "$MUNINN_JAR" 2>/dev/null | cut -c1-64)" "$(sha256sum "$FORSETI" 2>/dev/null | cut -c1-64)" \
       "$(sha256sum "$LOOP" 2>/dev/null | cut -c1-64)" "$(sha256sum "$BRIDGE" 2>/dev/null | cut -c1-64)"
+    if [ "$MODE" = candidate ]; then
+      printf '  "mode": "candidate",\n  "definitions": "%s",\n  "registry": "%s",\n  "gatesJarSha256": "%s",\n' \
+        "$DEFINITIONS" "$REGISTRY" "$(sha256sum "$GATES_JAR" 2>/dev/null | cut -c1-64)"
+      printf '  "signedFixturesSha256": "%s",\n' "$(sha256sum "$DEFINITIONS/../fixtures.json" 2>/dev/null | cut -c1-64)"
+    fi
     printf '  "steps": [\n'
     sed '$!s/$/,/; s/^/    /' "$STEPS"
     printf '  ]\n}\n'
@@ -150,8 +197,14 @@ trap 'FAILURE="interrupted"; exit 130' INT TERM
 for f in "$FORSETI" "$LOOP" "$BRIDGE"; do [ -f "$f" ] || fail "no $f (run mvn install first)"; done
 
 step lock
-java -jar "$LOOP" stack-check --lock "$LOCK" --compose live/docker-compose.yml --jar "bifrost-sim=$SIM_JAR" --jar "muninn=$MUNINN_JAR" \
+java -jar "$LOOP" stack-check --lock "$LOCK" --compose live/docker-compose.yml "${LOCK_JARS[@]}" \
   > "$OUT/logs/stack-check.log" 2>&1 || { cat "$OUT/logs/stack-check.log" >&2; fail "the compose file or a jar is not the locked one"; }
+
+if [ "$MODE" = candidate ]; then
+  # Per-run evidence: the publisher's public key, the policy, the manifests and attestations this run's Muninn verified.
+  cp -R "$DEFINITIONS" "$OUT/signed-definitions"
+  [ ! -f "$DEFINITIONS/../fixtures.json" ] || cp "$DEFINITIONS/../fixtures.json" "$OUT/signed-fixtures.json"
+fi
 
 step compose-up
 "${COMPOSE[@]}" up -d --wait > "$OUT/logs/compose-up.log" 2>&1 || { tail -20 "$OUT/logs/compose-up.log" >&2; fail "the stack did not come up healthy"; }
@@ -169,7 +222,7 @@ java "${JLOG[@]}" -jar "$LOOP" topics --kafka "$KAFKA" --prefix "$PREFIX" --clie
   || { cat "$OUT/logs/topics.log" >&2; fail "topics"; }
 
 step deployment
-java -jar "$LOOP" deployment --registry "$REGISTRY" --definitions "$DEFINITIONS" --stream "$STREAM" --routing "$ROUTING" --pins-out "$OUT/pins.json" \
+java -jar "$LOOP" deployment --registry "$REGISTRY" --definitions "$DEFINITIONS" "${DEPLOY[@]}" --stream "$STREAM" --routing "$ROUTING" --pins-out "$OUT/pins.json" \
   > "$OUT/deployment.tsv" 2> "$OUT/logs/deployment.log" || { cat "$OUT/logs/deployment.log" >&2; fail "deployment"; }
 TAIL_MS="$(awk -F'\t' '$1 == "tail-ms" {print $2}' "$OUT/deployment.tsv")"
 # The rule's period (deployment) and the acquisition cadence (scenario) are separate settings: Muninn polls every MUNINN_MS, the sim
@@ -218,7 +271,7 @@ for e in "${EDGES[@]}"; do IFS=$'\t' read -r _ edge device _ <<< "$e"; await bri
 step preflight
 PF_EDGES=()
 for e in "${EDGES[@]}"; do IFS=$'\t' read -r _ edge device _ <<< "$e"; PF_EDGES+=(--edge "$edge=$device"); done
-java "${JLOG[@]}" -jar "$LOOP" preflight --kafka "$KAFKA" --prefix "$PREFIX" --registry "$REGISTRY" --definitions "$DEFINITIONS" --stream "$STREAM" \
+java "${JLOG[@]}" -jar "$LOOP" preflight --kafka "$KAFKA" --prefix "$PREFIX" --registry "$REGISTRY" --definitions "$DEFINITIONS" "${DEPLOY[@]}" --stream "$STREAM" \
   --routing "$ROUTING" --pins "$OUT/pins.json" --muninn-period-ms "$MUNINN_MS" --scan-ms "$SCAN_MS" --opcua "$OPCUA" "${PF_EDGES[@]}" \
   --bridge-client-id "$BRIDGE_ID" --driver-client-id "$DRIVER_ID" > "$OUT/preflight.txt" 2> "$OUT/logs/preflight.log" \
   || { cat "$OUT/preflight.txt" >&2; fail "preflight found problems"; }
@@ -258,7 +311,7 @@ if [ -n "$KILL_MUNINN$HOST_OFFLINE" ]; then
   injections "$DRIVE_T0" > "$OUT/logs/injections.log" 2>&1 &
   echo "$!" > "$OUT/pids/injections"
 fi
-java "${JLOG[@]}" -Xmx512m -jar "$LOOP" drive --kafka "$KAFKA" --prefix "$PREFIX" --registry "$REGISTRY" --definitions "$DEFINITIONS" --stream "$STREAM" \
+java "${JLOG[@]}" -Xmx512m -jar "$LOOP" drive --kafka "$KAFKA" --prefix "$PREFIX" --registry "$REGISTRY" --definitions "$DEFINITIONS" "${DEPLOY[@]}" --stream "$STREAM" \
   --routing "$ROUTING" --scenario "$SCENARIO" --opcua "$OPCUA" --driver-client-id "$DRIVER_ID" --log "$OUT/drive.jsonl" > "$OUT/logs/drive.log" 2>&1 \
   || { tail -5 "$OUT/logs/drive.log" >&2; fail "drive"; }
 if [ -f "$OUT/pids/injections" ]; then
@@ -298,7 +351,7 @@ INJECTIONS=()
 [ -z "$BRIDGE_OFFSET" ] || INJECTIONS+=(--injection "bridge-source-offset=$BRIDGE_OFFSET")
 [ -z "$KILL_MUNINN" ] || INJECTIONS+=(--injection "kill-muninn=$KILL_MUNINN")
 [ -z "$HOST_OFFLINE" ] || INJECTIONS+=(--injection "host-offline=$HOST_OFFLINE")
-java "${JLOG[@]}" -Xmx2g -jar "$LOOP" record --kafka "$KAFKA" --prefix "$PREFIX" --registry "$REGISTRY" --definitions "$DEFINITIONS" --stream "$STREAM" \
+java "${JLOG[@]}" -Xmx2g -jar "$LOOP" record --kafka "$KAFKA" --prefix "$PREFIX" --registry "$REGISTRY" --definitions "$DEFINITIONS" "${DEPLOY[@]}" --stream "$STREAM" \
   --routing "$ROUTING" --scenario "$SCENARIO" --drive-log "$OUT/drive.jsonl" --out "$REC" --name "$NAME" \
   --report "$OUT/recording.capture-report.json" --dead-letter "$OUT/recording.dead-letter.jsonl" --client-id "forseti-recorder-$RUN_ID" "${INJECTIONS[@]}" \
   > "$OUT/logs/record.log" 2>&1 || { tail -5 "$OUT/logs/record.log" >&2; fail "the recorder refused the capture"; }
