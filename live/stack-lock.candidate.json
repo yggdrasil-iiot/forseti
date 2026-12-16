@@ -1,0 +1,38 @@
+{
+  "stackLockVersion": 1,
+  "images": {
+    "hivemq": {
+      "image": "hivemq/hivemq-ce",
+      "version": "2026.5",
+      "digest": "sha256:bac6d4d1d815bffe4bc9a7fca8d06ea12b32d34f84ef2f1851ff4548560ee67b"
+    },
+    "kafka": {
+      "image": "apache/kafka",
+      "version": "4.2.2",
+      "digest": "sha256:1213eb3943d551e5ed1fca7a4e109001cee35770b66a02a0c37a8964efe09b69"
+    }
+  },
+  "jars": {
+    "bifrost-sim": {
+      "repository": "yggdrasil-iiot/bifrost",
+      "commit": "80ff838202fa2a7d07e44ee8dc066420cf35c5db",
+      "module": "sim",
+      "path": "sim/target/bifrost-sim.jar",
+      "sha256": "801aa1ac20909e4771c56c320792a820e921089ce5a896a907a0a26c01274c64"
+    },
+    "bifrost-gates": {
+      "repository": "yggdrasil-iiot/bifrost",
+      "commit": "80ff838202fa2a7d07e44ee8dc066420cf35c5db",
+      "module": "gates",
+      "path": "gates/target/bifrost-gates.jar",
+      "sha256": "226be77e9d14ad9fab99af396df9acd317b43fb7c341b3a1000a77d28c77d28b"
+    },
+    "muninn": {
+      "repository": "yggdrasil-iiot/muninn",
+      "commit": "bfad8ba8b7122c44e871f55528873bd2212b3421",
+      "module": ".",
+      "path": "target/muninn.jar",
+      "sha256": "2f374db11850362fdc7b9fc2a146863fee180bcd108d033647cae2b6b6d0de91"
+    }
+  }
+}

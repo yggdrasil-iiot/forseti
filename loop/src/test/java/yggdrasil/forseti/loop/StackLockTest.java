@@ -42,6 +42,22 @@ class StackLockTest {
     }
 
     @Test
+    void theCandidateLockRunsTheSameImagesAndLocksTheGatesJarFromTheSimsBifrostCommit() throws Exception {
+        StackLock.Lock pinned = StackLock.read(Json.read(LIVE_DIR.resolve("stack-lock.json")));
+        StackLock.Lock candidate = StackLock.read(Json.read(LIVE_DIR.resolve("stack-lock.candidate.json")));
+        assertEquals(pinned.images(), candidate.images(), "the candidate changes the upstream jars, not the broker images");
+        assertEquals(List.of(), StackLock.composeProblems(candidate, Files.readString(LIVE_DIR.resolve("docker-compose.yml"), StandardCharsets.UTF_8)));
+        assertEquals(Set.of("bifrost-sim", "bifrost-gates", "muninn"), candidate.jars().keySet());
+        StackLock.Jar sim = candidate.jars().get("bifrost-sim"), gates = candidate.jars().get("bifrost-gates");
+        assertEquals(List.of(sim.repository(), sim.commit()), List.of(gates.repository(), gates.commit()), "one Bifrost commit for the sim and the signer");
+        assertEquals(List.of("gates", "gates/target/bifrost-gates.jar"), List.of(gates.module(), gates.path()));
+        for (String n : List.of("bifrost-sim", "muninn")) {
+            StackLock.Jar p = pinned.jars().get(n), c = candidate.jars().get(n);
+            assertEquals(List.of(p.repository(), p.module(), p.path()), List.of(c.repository(), c.module(), c.path()), n);
+        }
+    }
+
+    @Test
     void aMalformedLockIsRefusedWithTheFieldNamed() {
         ObjectNode bad = lock("b".repeat(64));
         ((ObjectNode) bad.path("images").path("kafka")).put("digest", "sha256:abc");

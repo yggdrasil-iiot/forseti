@@ -73,7 +73,8 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
   - `<device>` is below the site (`line2:station1:nutrunner1`); `<atMs>` counts from the drive start.
 - Duration: drive (baseline 660 s) + tail 751 s (`allowedLatenessMs + outOfOrdernessMs + expectedPeriodMs`) + margin; about 25 min.
 - Steps, in order (each named in `steps.jsonl` and, on failure, on stderr and in `run.json`):
-  1. `lock`: compose file and jars against `live/stack-lock.json` (`forseti-loop stack-check`).
+  1. `lock`: compose file and jars against `live/stack-lock.json` (`forseti-loop stack-check`; `live/stack-lock.candidate.json`
+     with `--mode candidate`, below).
   2. `compose-up`: `docker compose up -d --wait`; then the running images against the locked digests.
   3. `topics`: `forseti-loop topics --prefix run-<runId>.` (fresh topics, six partitions, LogAppendTime, 30 d).
   4. `deployment`: `forseti-loop deployment` writes `pins.json` and lists the edges and the tail.
@@ -150,11 +151,46 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
   then `recordings compare` (equal and accepted), and requires the committed `recording.compare-report.json` byte for byte; with no
   committed live recording it checks nothing.
 
+## Candidate: latest upstream, signed definitions
+
+- The pinned baseline above stays as it is. Muninn from `bfad8ba` on refuses an unsigned recipe and an unsigned hierarchy unless a flag
+  allows it by name (`--allow-unsigned-recipe`, `--allow-unsigned-hierarchy`); the committed `fixtures/live/definitions` are unsigned,
+  so that Muninn refuses both `station-model` and `tool-model` 1.0.0. The committed hierarchy registry is already signed (approval and
+  head attestations by `proposer` and `approver`; the heads expire in November 2027).
+- `live/stack-lock.candidate.json`: the same two image digests; the Bifrost commit of the sim and of the gates jar (the CLI that signs
+  the recipes), the Muninn commit, and the SHA-256 of the three jars built from them. Moved to newer commits with
+  `bash scripts/build-live-jars.sh --lock live/stack-lock.candidate.json --write-lock <bifrost> <muninn>`, which builds each checkout's
+  HEAD and rewrites the commits and digests; without `--write-lock` it builds the locked commits and checks the digests, as for the pin.
+- Signed definitions, per run: `bash scripts/prepare-signed-live-fixtures.sh --gates-jar build/live-jars-candidate/bifrost-gates.jar
+  --out build/signed-fixtures/<run>`. It commits the bytes of the committed definitions into a temporary git repository (fixed author
+  and dates, so the same bytes give the same `defRef`), makes an Ed25519 key for this run, registers only its public key in
+  `<out>/definitions/identity/`, grants it `publish` on each recipe, and publishes both with `provenance publish --by --by-key`. The
+  bodies are byte-identical to the committed ones, so the `contentSha256` pins, the bridge pins and the recording's definition pins do
+  not change; only the manifest's `defRef` and `publishedAt` and the attestation are new. The private key stays in a temporary
+  directory removed on exit; nothing is committed.
+- Offline check (no broker, no Docker): `bash scripts/check-signed-live-fixtures.sh --muninn-jar build/live-jars-candidate/muninn.jar
+  --definitions build/signed-fixtures/<run>/definitions --out build/signed-fixtures/<run>/check`. Muninn verifies the recipe and the
+  hierarchy before it opens a connection, so each case feeds an endpoint where nothing listens: a refusal is exit 1 with the reason and
+  no connection attempt (no birth, no data); an accepted input prints what it verified and stops at the connection (exit 2). Cases:
+  the unsigned definitions are refused as unsigned; the signed ones verify on every stream head (8) and every routed device (40), both
+  publishers attested; a tampered body, a tampered body with a re-hashed manifest, a removed attestation, a revoked grant and an
+  unregistered key are refused for that reason while the untouched recipe beside them still verifies. `results.jsonl`, `summary.json`.
+- One run: `bash scripts/run-full-loop-gate.sh --mode candidate --definitions build/signed-fixtures/<run>/definitions
+  [--registry fixtures/live/registry] ...`. The recipe publication registry (`--definitions`) and the hierarchy registry (`--registry`)
+  are separate directories; the runner refuses one directory for both. The deployment binding is `fixtures/live/deployment.json`,
+  passed explicitly. The jars come from `build/live-jars-candidate/` and are checked against the candidate lock (gates jar included);
+  the run writes to `build/full-loop-candidate/`, adds `mode`, `definitions`, `registry`, `gatesJarSha256` and
+  `signedFixturesSha256` to `run.json`, and keeps the signed definitions it ran (`signed-definitions/`, `signed-fixtures.json`).
+- Comparing the two: the definition bodies (`contentSha256`) and the business results, not the keys, timestamps or signatures, which
+  are new on every candidate run.
+
 ## CI
 
-- `.github/workflows/live-loop.yml`: nightly and `workflow_dispatch` (inputs `placement`, `scenario`); builds the locked jars from the
-  public repositories at the locked commits, runs the runner, uploads `build/full-loop/` as `live-loop-run`. Not a required check;
-  commits nothing.
+- `.github/workflows/live-loop.yml`: nightly and `workflow_dispatch` (inputs `placement`, `scenario`, `mode`). Job `full-loop` (the
+  pin): builds the locked jars from the public repositories at the locked commits, runs the runner, uploads `build/full-loop/` as
+  `live-loop-run`. Job `candidate`: builds the candidate lock's jars, signs the definitions, runs the offline check, then the runner in
+  candidate mode, and uploads `build/full-loop-candidate/`, `build/signed-fixtures/` and `build/live-jars-candidate/` as
+  `live-loop-candidate-run`. Both run nightly; on demand `mode` picks one. Not a required check; commits nothing.
 
 ## Triage
 

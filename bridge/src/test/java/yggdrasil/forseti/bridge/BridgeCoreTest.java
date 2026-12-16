@@ -14,6 +14,7 @@ import java.util.Map;
 import org.eclipse.tahu.message.model.Metric;
 import org.eclipse.tahu.message.model.Metric.MetricBuilder;
 import org.eclipse.tahu.message.model.MetricDataType;
+import org.eclipse.tahu.message.model.SparkplugBPayload.SparkplugBPayloadBuilder;
 import org.junit.jupiter.api.Test;
 
 /** The field contents the session table does not show: what a process message and each session event carry, the refusals, and the
@@ -160,6 +161,26 @@ class BridgeCoreTest {
         assertArrayEquals(refused.payload(), d.raw());
         assertEquals(List.of(3L), only(out, Emitted.ProcessMessage.class).stream().map(Emitted.ProcessMessage::seq).toList());
         assertEquals(List.of("session-up"), only(out, Emitted.SessionEvent.class).stream().map(Emitted.SessionEvent::kind).toList(), "no seq-gap");
+    }
+
+    @Test
+    void deviceDataIsProcessInputAndNodeOnlyDataWithoutADeviceIsSplitOffAsNoDevice() throws Exception {
+        // A well-formed NDATA of a born edge: node-level data names no device, so it is no process input (nothing to key it by).
+        long t = B1 + 2000;
+        SparkplugBPayloadBuilder b = new SparkplugBPayloadBuilder().setTimestamp(new Date(t + 1050)).setSeq(3L);
+        for (Metric m : scan(t + 1000)) b.addMetric(m);
+        Frame ndata = new Frame(topic("NDATA", E), encode(b.createPayload()), t + 1057);
+        List<Emitted> out = feed(List.of(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), ddata(E, D, 2, t), ndata, ddata(E, D, 4, t + 2000)));
+        List<Emitted.ProcessMessage> messages = only(out, Emitted.ProcessMessage.class);
+        assertEquals(List.of(2L, 4L), messages.stream().map(Emitted.ProcessMessage::seq).toList());
+        assertEquals(List.of(D, D), messages.stream().map(Emitted.ProcessMessage::device).toList());
+        List<Emitted.DeadLetter> dead = only(out, Emitted.DeadLetter.class);
+        assertEquals(1, dead.size());
+        assertEquals(List.of("no-device", E), List.of(dead.get(0).reason(), dead.get(0).edge()));
+        assertNull(dead.get(0).device());
+        assertArrayEquals(ndata.payload(), dead.get(0).raw());
+        assertEquals(List.of("session-up"), only(out, Emitted.SessionEvent.class).stream().map(Emitted.SessionEvent::kind).toList(),
+            "the NDATA consumes its seq: no seq-gap before the next DDATA");
     }
 
     @Test
