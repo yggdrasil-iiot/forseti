@@ -28,6 +28,8 @@ final class SparkplugPayloads {
     static final String QUALITY = "Quality";
     static final String UA_STATUSCODE = "ua_statuscode";
     static final String UA_SERVER_TIMESTAMP = "ua_server_timestamp";
+    /** Q-wire v1 (docs/contracts/upstream/q-wire.md, W2): the String property of a metric with {@code is_null = true}. */
+    static final String MISSING_REASON = "missing_reason";
 
     private SparkplugPayloads() {}
 
@@ -97,5 +99,12 @@ final class SparkplugPayloads {
         if (p == null) return null;
         PropertyValue<?> v = p.getPropertyValue(name);
         return v == null || Boolean.TRUE.equals(v.isNull()) ? null : integral(v.getValue());
+    }
+
+    /** A String property's value as received, never interpreted; null when the property is absent, null or not a String. */
+    static String text(PropertySet p, String name) {
+        if (p == null) return null;
+        PropertyValue<?> v = p.getPropertyValue(name);
+        return v == null || Boolean.TRUE.equals(v.isNull()) || !(v.getValue() instanceof String s) ? null : s;
     }
 }
