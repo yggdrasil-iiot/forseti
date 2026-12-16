@@ -124,6 +124,22 @@ class FlinkGateChecksTest {
     assertEquals("read_committed", settings.path("dumpConsumer").path("isolation.level").asText());
   }
 
+  /** {@code --live-recording} routes the gate to the live replay of test F1-06; its flags without it, or a shard with it, are usage errors
+   *  that open no engine. */
+  @Test void theLiveReplayFlagsAreRoutedAndRefusedWithoutALiveRecording() {
+    PrintStream out = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+    for (String f : List.of("live-recording", "reference", "reference-sha256", "drop-cut")) assertTrue(FlinkGate.FLAGS.contains(f), f);
+    for (String[] args : List.of(new String[] {"gate", "--engine", "flink", "--drop-cut", "3"}, new String[] {"gate", "--engine", "flink", "--reference", "r.json"})) {
+      ByteArrayOutputStream e = new ByteArrayOutputStream();
+      assertEquals(2, FlinkGate.main(args, out, new PrintStream(e, true, StandardCharsets.UTF_8)));
+      assertTrue(e.toString(StandardCharsets.UTF_8).contains("needs --live-recording"), e.toString(StandardCharsets.UTF_8));
+    }
+    ByteArrayOutputStream e = new ByteArrayOutputStream();
+    assertEquals(2, FlinkGate.main(new String[] {"gate", "--engine", "flink", "--live-recording", "fixtures/live-recordings/bridge-hold", "--shard", "inj-baseline"}, out,
+        new PrintStream(e, true, StandardCharsets.UTF_8)));
+    assertTrue(e.toString(StandardCharsets.UTF_8).contains("--shard does not apply to --live-recording"), e.toString(StandardCharsets.UTF_8));
+  }
+
   /** A run's own topics (the unsharded gate deletes them after the run): its inputs and outputs of every attempt, under the prefix
    *  its label gives; never a control store's, nor those of another run whose label starts with this one's. */
   @Test void aRunsOwnTopicsAreItsInputsAndOutputsOfEveryAttempt() {

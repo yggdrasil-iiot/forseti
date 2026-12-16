@@ -53,6 +53,44 @@ java -Xmx3g -Dforseti.engine.path=engine-flink/target/engine -jar cli/target/for
 
 A requirement records `pass`, `miss` or `error` with its evidence. A requirement taken from the gate report is an `error` when the report is missing or unreadable, is not of this engine, assertion manifest and engine artifact, records a result twice, or lacks the assertion; the runs still execute. The command prints one line per requirement, `requirements recorded N / expected 13` and the engine eligibility line. It writes `requirements.json` and exits 0 when every requirement was run and recorded; it exits 1 when the runs crashed or a run was not executed. A miss is a recorded result, not a failure. The engine is eligible only when the semantic gate passed (a full or aggregate gate report that exited 0 with exactly one successful result for every assertion of the current manifest) and every requirement passed. Eligibility is a separate result from the completion of the delivery step (plan D14). Spec Decision 18 predicts a miss of 5 (c) on the dedicated placement: the Flink stage-1 watermark is the minimum over every subscribed raw telemetry partition, so a starved station alone on its partition holds every station's `W1`.
 
+## Live replay of a captured recording
+
+Test F1-06 of work item F1 replays one captured recording on Flink: a committed live recording (`fixtures/live-recordings/<name>/`) or a live-loop run directory (`build/full-loop/<run>/`, docs/LIVE-LOOP.md), each a `recording/` with an optional `recording.capture-lock.json`. The run goes through the engine-neutral replay path of the gate (`ReplayGate.runLive`): the same registration on an isolated pipeline store, the same Kafka writer, completion reader and journal dump, the same oracle comparison at every cut, integrity checks and per-run replay findings (`R-*`, `FL-*`). The recording's batches are its cuts. Nothing is forked.
+
+```bash
+java -jar cli/target/forseti.jar recordings live-reference fixtures/live-recordings/bridge-hold --registry fixtures/live/registry --out build/live-reference/reference.json
+java -Xmx3g -Dforseti.engine.path=engine-flink/target/engine -jar cli/target/forseti.jar gate --engine flink --live-recording fixtures/live-recordings/bridge-hold \
+  --registry fixtures/live/registry --reference build/live-reference/reference.json --reference-sha256 <printed sha256> --out build/flink-live/none --python "$(command -v python)"
+python -I scripts/check-control-report.py build/flink-live/none/live-replay-report.json $? none live --reference-sha256 <printed sha256>
+```
+
+The reference (`LiveReference`, `reference.json`, its raw SHA-256 in `reference.sha256`) is registered before any engine runs. It is derived only from the capture and the registry, never from a run's output. It holds:
+
+- the original: the raw SHA-256 of the manifest, of every recording file (checked against the manifest's digests) and of the capture lock (which the capture must match);
+- the converted input: each subscribed partition's records as the Kafka writer sends them (`ReplayInput`: key, headers and value bytes, no timestamp), counted and digested in order, with the correspondence from recording offsets to converted records;
+- the subscribed partitions, the mapping version (the rule pin, the routing digest, the SHA-256 of the head file and of the pinned `release.json`);
+- the full cut-ID list and, per cut and subscribed partition, the inclusive through-offset and record count;
+- the counts of normal, late and correction records. A correction is an occupancy event with an `errorDeclaration`. A late record is a process message whose broker timestamp lies more than the rule's `outOfOrdernessMs` after its largest valid member `sourceTs`. These counts describe the input; they are no criterion.
+
+Without `--reference`, the gate derives the reference itself and writes it to `<out>/reference.json` before it opens the engine. With `--reference <file> --reference-sha256 <hex>`, the file must have that SHA-256 and be byte for byte the reference the capture derives. After the run the reference must still have its SHA-256 and the capture must still derive it.
+
+Flink's actual cut list comes from its committed output journal: every cut a progress record names (its `cutId` and `mergedCutIds`). A cut's boundary on an input partition is the `throughOffset` of the barrier references (stage-1 and ledger progress) and incident offsets (stage-2 progress) of that cut, in recording offsets. Writers must agree on it, and both reject collectors (partition 6 of each ledger, which every cut waits for) must have committed every cut. The oracle's actual cut list comes from its run record (`oracle-run.json`, kept in the run directory): the cuts it evaluated, which must be the cuts the gate compared, and their offset ranges.
+
+The replay passes (exit 0) when:
+
+- the reference's list, Flink's and the oracle's are one list;
+- every cut has the reference's through-offset and record count on every subscribed partition on both sides;
+- the number of cuts compared equals the reference's, above 0, with rows compared;
+- there are zero differences in duplicates (both disposition ledgers, `J-NO-EQUAL-CONSECUTIVE`), attribution (`forseti.samples`), the impact set (`forseti.affected`, `forseti.affected-sets`), deletions (a key on one side only, `J-REVISION-CONTINUITY`), corrections (`forseti.work-records`) and the oracle's stream;
+- integrity is clean and every input has a disposition;
+- every per-run replay finding is empty and the run did not crash.
+
+The capture's ground truth (`expected.json`) is reported, not required. Its brackets are those of the per-station `W1` form of the capture's harness, and Flink reports `min-over-partitions`.
+
+`--negative-control drop-cut-flink|drop-cut-oracle|drop-cut-both [--drop-cut <id>]` removes one cut, by default the reference's middle cut, from Flink's actual list, the oracle's, or both. The cut is removed after the list is read and before the check, so what Flink and the oracle computed is unchanged. A control run never passes (exit 1). Its verdict holds only when that cut is the only missing cut, missing from exactly those sides, the only other problems are the record counts of the next reference cut on those sides, and every other criterion holds. A crash never holds a control. `scripts/check-control-report.py <report> <exit> <control> live [--reference-sha256 <hex>]` checks the replay (control `none`) and each control. The report is `live-replay-report.json` (kind `forseti-live-replay`). It carries no path.
+
+CI: `ci.yml`, manual runs only (`workflow_dispatch`, input `live-recording`, default `fixtures/live-recordings/bridge-hold`). `flink-live-reference` registers the reference and outputs its SHA-256. `flink-live-replay` runs the replay and the three controls, each checked against that SHA-256 and by `check-control-report.py`, and uploads `flink-live-replay--<control>`. The default capture is bridge-hold, the only committed capture with late records (11405 process messages more than 30 s behind their `sourceTs`, delivered by the held-back bridge). No committed capture holds a correction record, and no committed capture's expected dispositions name a late or duplicate input. The TaskManager task heaps of this job are 2g for each stage (`-Dforseti.flink.stage<N>.tm.task.heap`). With 1g for stage 2, run 49718899910 failed in all four jobs: stage 2 ran out of heap while it serialized a station segment for a checkpoint.
+
 ## Determinism
 
 ```bash
@@ -64,6 +102,7 @@ Comparison item 6 for an engine: three executions of the same gate run (one shar
 ## CI
 
 - Every pull request and push (`ci.yml`): the shards (`flink-gate`), the controls (`flink-control`, `flink-control-aggregate`) and the aggregate (`flink-aggregate`), fresh on every pull request; core-evidence reuse never replaces them. The requirements unit tests run in the test jobs on Linux and Windows.
+- Manual runs (`ci.yml`, `flink-live-reference`, `flink-live-replay`): the live replay of test F1-06 and its three controls ("Live replay of a captured recording").
 - Push to main and manual runs (`ci.yml`, `flink-requirements`): `forseti requirements --engine flink` on that run's aggregate report. It never runs on a pull request, so it never blocks one.
 - Nightly (`nightly-gate.yml`): the unsharded Flink gate, three executions of every shard with `forseti determinism`, and `forseti requirements --engine flink` on the unsharded gate's report. In the unsharded gate one broker serves every run; each run's own input and output topics are deleted once the run is dumped, compared with the oracle and its per-run findings are made (the online base of the event-time replay after the replay's redump), so the broker holds one run's topics at a time, as a shard's broker does. The nightly job records, per run, the harness heap after a full collection, live child processes, the broker container's memory and data, its topics and both TaskManagers' RSS (`forseti.gate.memoryLog`, `build/memory/flink-runs.jsonl`, one printed line per run), and samples memory, free disk and the broker every 2 s, printing a sample a minute to the job log.
 

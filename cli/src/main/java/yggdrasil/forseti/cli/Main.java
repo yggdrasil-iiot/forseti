@@ -82,6 +82,13 @@ public final class Main {
             catch (IllegalArgumentException e) { err.println(e.getMessage()); return usage(err); }
             return verifyCapture(Path.of(args[2]), Path.of(flags.required("lock")), Path.of(flags.required("registry")), flags.has("write-lock"), out, err);
         }
+        if (args[0].equals("recordings") && args[1].equals("live-reference")) {
+            if (args.length < 3 || args[2].startsWith("--")) { err.println("recordings live-reference needs a capture directory"); return usage(err); }
+            Args flags;
+            try { flags = Args.parse(args, 3, Set.of()).only(Set.of("out", "registry")); flags.required("out"); }
+            catch (IllegalArgumentException e) { err.println(e.getMessage()); return usage(err); }
+            return liveReference(Path.of(args[2]), Path.of(flags.required("out")), Path.of(flags.get("registry").orElse("fixtures/live/registry")), out, err);
+        }
         if (args[0].equals("recordings") && args[1].equals("engine-scenarios")) {
             Args flags;
             try { flags = Args.parse(args, 2, Set.of("check")).only(Set.of("fixtures", "out", "check")); flags.required("fixtures"); flags.required("out"); }
@@ -136,6 +143,7 @@ public final class Main {
         err.println("       forseti recordings replay --recording <dir> --out-of-orderness-ms <n> --out <dir> [--lock <file>]");
         err.println("       forseti recordings verify-capture <recording> --lock <capture lock> --registry <dir> [--write-lock]");
         err.println("       forseti recordings compare <recording> [--registry <dir>] [--trusted-keys <file>] [--python <interpreter>] [--out <dir>]");
+        err.println("       forseti recordings live-reference <capture> --out <reference.json> [--registry <dir>]");
         err.println("       forseti recordings engine-scenarios --fixtures <dir> --out <engine-fixtures dir> [--check]");
         err.println("       forseti recordings check-engine --scenario <file> --registry <dir> --trusted-keys <file> --python <interpreter> --out <dir>");
         err.println("                   [--w1-form per-station|min-over-partitions]");
@@ -243,6 +251,19 @@ public final class Main {
             return 0;
         } catch (IOException e) { err.println(e.getMessage()); return 2; }
         catch (IllegalArgumentException | IllegalStateException | UncheckedIOException e) { err.println(e.getMessage()); return 2; }
+    }
+
+    /** {@code recordings live-reference <capture> --out <file> [--registry <dir>]}: the pre-registered reference of a live replay
+     *  (test F1-06, {@link yggdrasil.forseti.cli.gate.LiveReference}) of a captured recording directory, derived from the capture and the
+     *  registry alone and written to {@code --out}, its raw SHA-256 beside it ({@code reference.sha256}) and printed; registered so before
+     *  any engine runs and handed to {@code forseti gate --engine <name> --live-recording <capture> --reference <file> --reference-sha256 <hex>}.
+     *  Exit 0, 2 for a usage error or a capture refused (digests, batches or capture lock). */
+    private static int liveReference(Path capture, Path file, Path registry, PrintStream out, PrintStream err) {
+        try {
+            String sha = yggdrasil.forseti.cli.gate.LiveReference.write(file, yggdrasil.forseti.cli.gate.LiveReference.derive(capture, registry));
+            out.println(sha);
+            return 0;
+        } catch (RuntimeException e) { err.println(e.getMessage()); return 2; }
     }
 
     /** {@code recordings engine-scenarios}: the engine scenarios and their index derived from {@code <fixtures>/scenarios} and written

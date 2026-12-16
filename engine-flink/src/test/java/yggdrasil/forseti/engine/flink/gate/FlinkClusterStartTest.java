@@ -102,4 +102,18 @@ class FlinkClusterStartTest {
             assertEquals(FlinkCluster.MAX_STARTS - 1, c.record.path("startAttempts").size());
         }
     }
+
+    /** A job's failure keeps its root cause: the Caused by lines past the first 40 lines of the trace (an OutOfMemoryError
+     *  under the Flink scheduler frames was cut off before). */
+    @Test
+    void failureKeepsTheCauseBeyondFortyLines() {
+        StringBuilder trace = new StringBuilder("org.apache.flink.runtime.JobException: Recovery is suppressed");
+        for (int i = 0; i < 60; i++) trace.append("\n\tat frame").append(i);
+        trace.append("\nCaused by: java.lang.OutOfMemoryError: Java heap space\n\tat deep.frame");
+        String s = FlinkCluster.abbreviate(trace.toString());
+        assertEquals(41, s.lines().count(), s);
+        assertTrue(s.startsWith("org.apache.flink.runtime.JobException"), s);
+        assertTrue(s.endsWith("Caused by: java.lang.OutOfMemoryError: Java heap space"), s);
+        assertFalse(s.contains("frame40"), s);
+    }
 }
