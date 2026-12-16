@@ -575,7 +575,7 @@ jobs:
             --reference-sha256 "$SHA" --out "build/flink-live/$CONTROL" --python "$(command -v python)")
           if [ "$CONTROL" != none ]; then args+=(--negative-control "$CONTROL"); fi
           set +e
-          /usr/bin/time -v -o "build/time-live-$CONTROL.txt" java -Xmx3g -Dforseti.flink.stage1.tm.task.heap=2g -Dforseti.flink.stage2.tm.task.heap=1g \
+          /usr/bin/time -v -o "build/time-live-$CONTROL.txt" java -Xmx3g -Dforseti.flink.stage1.tm.task.heap=2g -Dforseti.flink.stage2.tm.task.heap=2g \
             -Dforseti.engine.path=engine-flink/target/engine -jar cli/target/forseti.jar "${args[@]}"
           rc=$?
           set -e
@@ -598,6 +598,7 @@ jobs:
             forseti/build/flink-live/${{ matrix.control }}/runs/*/oracle-run.json
             forseti/build/flink-live/${{ matrix.control }}/runs/*/run/cuts.json
             forseti/build/flink-live/${{ matrix.control }}/runs/*/run/run.json
+            forseti/build/flink-live/${{ matrix.control }}/runs/*/flink/*/*.log
           if-no-files-found: error
   bifrost-seam:
     name: release reader against a head Bifrost publishes now

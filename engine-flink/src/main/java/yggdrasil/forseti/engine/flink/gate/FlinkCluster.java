@@ -424,7 +424,16 @@ final class FlinkCluster implements AutoCloseable {
     JsonNode e = get("/jobs/" + jobId.toHexString() + "/exceptions");
     String root = e == null ? "" : e.path("rootException").asText("");
     if (root.isEmpty() && e != null) root = e.path("exceptionHistory").path("entries").path(0).path("stacktrace").asText("");
-    return root.isEmpty() ? tail() : root.lines().limit(40).reduce((a, b) -> a + "\n" + b).orElse("");
+    return root.isEmpty() ? tail() : abbreviate(root);
+  }
+
+  /** The first 40 lines of a stack trace, then each later {@code Caused by} line: the root cause sits past the Flink frames. */
+  static String abbreviate(String trace) {
+    List<String> lines = trace.lines().toList();
+    StringBuilder b = new StringBuilder();
+    for (int i = 0; i < lines.size(); i++)
+      if (i < 40 || lines.get(i).startsWith("Caused by")) b.append(b.length() == 0 ? "" : "\n").append(lines.get(i));
+    return b.toString();
   }
 
   private String tail() {
