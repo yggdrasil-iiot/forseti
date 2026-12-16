@@ -223,7 +223,7 @@ public final class BridgeCore {
         for (SparkplugPayloads.DecodedMetric m : p.metrics())
             members.add(new Emitted.Member(m.name(), value(m), SparkplugPayloads.property(m.properties(), SparkplugPayloads.UA_STATUSCODE),
                 SparkplugPayloads.property(m.properties(), SparkplugPayloads.QUALITY), m.timestamp(),
-                SparkplugPayloads.property(m.properties(), SparkplugPayloads.UA_SERVER_TIMESTAMP)));
+                SparkplugPayloads.property(m.properties(), SparkplugPayloads.UA_SERVER_TIMESTAMP), missingReason(m)));
         out.add(new Emitted.ProcessMessage(t.edge(), t.device(), c.latestBirth(), c.bdSeq, seq, p.timestamp(), f.receivedAt(),
             c.definitionSha256, List.copyOf(members)));
     }
@@ -382,6 +382,14 @@ public final class BridgeCore {
         Long t = null;
         for (SparkplugPayloads.DecodedMetric m : p.metrics()) if (m.timestamp() != null && m.timestamp() >= 0 && m.timestamp() <= Records.MAX_SAFE && (t == null || m.timestamp() > t)) t = m.timestamp();
         return t;
+    }
+
+    /** Q-wire v1 (docs/contracts/upstream/q-wire.md): a metric flagged null on the wire carries its {@code missing_reason} into the
+     *  member as the raw string, a value outside the contract's table included (fail closed: the member is missing either way, its value
+     *  is null). A non-null metric never carries one, even if the wire sends the property (W2 puts it only on null metrics), so the
+     *  record of every member with a value stays as it was before Q-wire v1. Null when the metric has a value or no reason. */
+    private static String missingReason(SparkplugPayloads.DecodedMetric m) {
+        return m.isNull() ? SparkplugPayloads.text(m.properties(), SparkplugPayloads.MISSING_REASON) : null;
     }
 
     /** A metric value as a record value, member by member, so one value the contract cannot carry never costs the message its healthy

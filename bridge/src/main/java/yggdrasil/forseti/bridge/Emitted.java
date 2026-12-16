@@ -10,9 +10,17 @@ public sealed interface Emitted {
 
     /** One measurement of a DDATA message (spec Process messages). {@code value} is a Boolean, an integral Number, a finite Double or a
      *  String, or null when the metric is flagged null on the wire. {@code sourceTs} and {@code serverTs} are null when the wire carries
-     *  none: Muninn omits {@code sourceTs} when the server provides none and the bridge never fills it. */
-    record Member(String metric, Object value, Long uaStatusCode, Long quality, Long sourceTs, Long serverTs) {
-        Member withSourceOffset(long ms) { return sourceTs == null ? this : new Member(metric, value, uaStatusCode, quality, sourceTs + ms, serverTs); }
+     *  none: Muninn omits {@code sourceTs} when the server provides none and the bridge never fills it. {@code missingReason} is the
+     *  Q-wire v1 {@code missing_reason} of a metric flagged null on the wire, as received; null on every other member. */
+    record Member(String metric, Object value, Long uaStatusCode, Long quality, Long sourceTs, Long serverTs, String missingReason) {
+        public Member {
+            if (missingReason != null && value != null) throw new IllegalArgumentException("a member with a missing reason has no value: " + metric);
+        }
+        /** A member without a missing reason (every member with a value, and a null one whose wire metric names no reason). */
+        public Member(String metric, Object value, Long uaStatusCode, Long quality, Long sourceTs, Long serverTs) {
+            this(metric, value, uaStatusCode, quality, sourceTs, serverTs, null);
+        }
+        Member withSourceOffset(long ms) { return sourceTs == null ? this : new Member(metric, value, uaStatusCode, quality, sourceTs + ms, serverTs, missingReason); }
     }
 
     /** One Kafka record per Sparkplug DDATA message (Decision 13), keyed by device. */

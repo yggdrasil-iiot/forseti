@@ -79,6 +79,8 @@ public final class Records {
                 if (x.quality() != null) safe(g, "quality", x.quality());
                 if (x.sourceTs() != null) safe(g, "sourceTs", x.sourceTs());
                 if (x.serverTs() != null) safe(g, "serverTs", x.serverTs());
+                // Q-wire v1: written only on a member whose value is null on the wire, last, so every other member keeps its v0 bytes.
+                if (x.missingReason() != null) g.writeStringField("missingReason", x.missingReason());
                 g.writeEndObject();
             }
             g.writeEndArray();

@@ -27,7 +27,8 @@ import yggdrasil.forseti.core.input.Inputs;
  *  member-level shapes of values the contract cannot carry as themselves (C7), so each session kind, the birthless variant and each
  *  optional member field reach both readers. Per record the two readers agree on the payload digest and its rule (JCS, or raw bytes
  *  for a record holding a signed infinity), on which members are rejected (NaN and unsupported types: value null) and on which member
- *  values are infinite (the literal 1e400, spec reason {@code non-finite}). */
+ *  values are infinite (the literal 1e400, spec reason {@code non-finite}). The Q-wire v1 missing members (value null, with or without
+ *  {@code missingReason}) reach both readers too, so they also agree on the digest of a record that carries the new field. */
 class InputRoundTripTest {
     static final String PYTHON = System.getProperty("forseti.python", "python");
 
@@ -49,6 +50,8 @@ class InputRoundTripTest {
             sample("LastCheck", MetricDataType.DateTime, new Date(B1), t, 0L, 192, t + 3))),
             device("DDATA", E, D, 3, t + 1050, scan(null)),
             device("DDATA", E, D, 4, t + 2050, BridgeCoreTest.mixed(t + 2000))));
+        // Q-wire v1 missing members (QWireMissingReasonTest): every reason, an unknown one, none, next to members with a value.
+        runs.add(List.of(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), QWireMissingReasonTest.ddataOf(2, QWireMissingReasonTest.T + 50, QWireMissingReasonTest.cases())));
         for (List<Frame> run : runs) {
             BridgeCore core = new BridgeCore(Map.of());
             for (Frame f : run) for (Emitted e : core.accept(f)) l.add(Records.encode(e, Records.Topics.DEFAULT));
@@ -77,7 +80,7 @@ class InputRoundTripTest {
     void theCoreInputParserAcceptsEveryRecordTheBridgeWrites() {
         TreeSet<String> kinds = new TreeSet<>();
         int messages = 0;
-        boolean birthless = false, mixed = false;
+        boolean birthless = false, mixed = false, qWire = false;
         for (Records.Out r : records()) {
             if (r.topic().equals("ot.dead-letter")) continue;
             Map<String, Object> v = view(r);
@@ -91,6 +94,11 @@ class InputRoundTripTest {
                     assertEquals(List.of("NotANumber:value", "Blob:value"), v.get("rejected"));
                     assertEquals(List.of("Up", "Down"), v.get("infinite"));
                     assertEquals(List.of("Up", "Down", "Torque"), m.members().stream().map(Inputs.Member::metric).toList(), "the healthy members stay");
+                } else if (Records.utf8(r.value()).contains("\"value\":null")) {
+                    qWire = true;
+                    assertEquals(List.of("ReadFailed:value", "ReadTimeout:value", "StatusAbsent:value", "ValueAbsent:value", "TypeMismatch:value",
+                        "Unplugged:value", "NoReason:value"), v.get("rejected"));
+                    assertEquals(List.of("Normal", "BadWithValue"), m.members().stream().map(Inputs.Member::metric).toList(), "the members with a value stay");
                 } else assertEquals(List.of(), v.get("rejected"), Records.utf8(r.value()));
                 messages++;
             } else {
@@ -102,6 +110,7 @@ class InputRoundTripTest {
         }
         assertTrue(messages > 0);
         assertTrue(mixed, "the member-level shapes reached the parser");
+        assertTrue(qWire, "the Q-wire v1 missing members reached the parser");
         assertTrue(birthless, "the birthless variant reached the parser");
         assertEquals(new TreeSet<>(List.of("seq-gap", "session-down", "session-up", "stale-death", "session-ambiguous", "definition-changed")), kinds);
     }

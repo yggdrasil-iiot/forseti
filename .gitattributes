@@ -8,3 +8,5 @@ engine-fixtures/** -text
 vectors/** -text
 schemas/** -text
 core/src/main/resources/forseti/** -text
+# Contracts owned by other repositories, kept byte for byte: each copy must hash to its pin (docs/contracts/upstream/pins.json).
+docs/contracts/upstream/** -text
