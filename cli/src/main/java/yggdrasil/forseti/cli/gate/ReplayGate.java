@@ -235,6 +235,25 @@ public final class ReplayGate {
         return new Gate(engine, Path.of("").toAbsolutePath(), outDir, flags, command, null, empty, List.of(), null, null, null, open, out, err).runOnly(names, settings);
     }
 
+    /** What {@link #runLive} made: the run (compared with the oracle at every cut, its per-run replay findings recorded; its failure
+     *  when it crashed), its run directory (the engine's files under {@code run/}, the oracle's run record {@link #ORACLE_RECORD}), the
+     *  registrations and the engine's measurements. */
+    record LiveMade(Scenarios.Run run, Path work, ArrayNode generations, ObjectNode engineSummary) {}
+
+    /** The oracle's run record ({@code oracle-run.json}) of a live replay run, kept in its run directory. */
+    public static final String ORACLE_RECORD = "oracle-run.json";
+
+    /** One captured recording ({@code recording}, step-3 format, its digests and batches checked) run on the engine {@code open} makes,
+     *  outside any gate plan, into {@code outDir}, exactly as a gate run makes a scenario run (registration on an isolated pipeline store,
+     *  the run, the oracle comparison at every cut, the integrity checks, the per-run replay findings), labelled {@code label}; its
+     *  journals and the oracle's run record are kept (a live replay, test F1-06, {@link LiveReplay}). {@code settings}: the engine
+     *  settings of the run, never a criterion. */
+    static LiveMade runLive(String engine, Map<String, String> flags, String command, String label, Path recording, JsonNode settings,
+                            Function<Map<String, String>, ReplayEngine> open, Path outDir, PrintStream out, PrintStream err) throws Exception {
+        Plan empty = new Plan();
+        return new Gate(engine, Path.of("").toAbsolutePath(), outDir, flags, command, null, empty, List.of(), null, null, null, open, out, err).runLive(label, recording, settings);
+    }
+
     /** The ground-truth deadlines of {@code r} for the comparability rule between runs (spec 624): its own, and its starvation's held
      *  deadlines. */
     static List<Long> comparisonDeadlines(Run r) {
@@ -306,6 +325,8 @@ public final class ReplayGate {
         final Set<String> crashed = new TreeSet<>();
         /** Every run keeps its journals and recording ({@code forseti requirements} reads them after the runs). */
         boolean keepAll;
+        /** Every run keeps the oracle's run record in its run directory ({@link #ORACLE_RECORD}, a live replay). */
+        boolean keepOracleRecord;
         /** The unsharded layout ({@link #release}): what each run's release deleted, by run label. */
         boolean releaseTopics;
         final ObjectNode released = Json.object();
@@ -512,6 +533,8 @@ public final class ReplayGate {
             Scenarios.GenerationRun g;
             Run r = new Run();
             Path work;
+            /** The file the run request names as its scenario, when it is not an engine fixture's (a live capture's manifest). */
+            Path scenario;
             ReplayEngine.Registered reg;
             /** A restart run: its name's parts, and the generations of its attempts (the first is {@link #reg}). */
             Restarts.RunName restart;
@@ -615,7 +638,7 @@ public final class ReplayGate {
                 if (r.expected == null && g == null && p.restart == null && r.recording != null) r.expected = Recording.open(r.recording).expected();
                 ReplayEngine.Request req = g != null ? generationRequest(c, runs, byName, p, settings)
                     : p.restart != null ? restartRequest(c, runs, p, settings)
-                    : new ReplayEngine.Request(name, scenarioFile(name), r.recording, registry, p.reg, c.control, "input", p.work, settings);
+                    : new ReplayEngine.Request(name, p.scenario != null ? p.scenario : scenarioFile(name), r.recording, registry, p.reg, c.control, "input", p.work, settings);
                 ReplayEngine.Run er = e.run(req);
                 runs.engineRuns.put(name, er);
                 // the generation the run's files belong to: a restart run's valid attempt
@@ -635,6 +658,8 @@ public final class ReplayGate {
                 if (keep) r.journals = er.out();
                 Path oracle = c.newDir(r.label + "-oracle").resolve("out");
                 Scenarios.fold(c, r, er.out(), oracle, registry, out.resolve("diffs"));
+                if (keepOracleRecord && Files.isRegularFile(oracle.resolve(ORACLE_RECORD)))
+                    Files.copy(oracle.resolve(ORACLE_RECORD), p.work.resolve(ORACLE_RECORD), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 CoreGate.delete(oracle.getParent());
                 writeComparison(p.work.resolve(COMPARISON), r);
                 if (g != null && GateEvidence.REPLAY.equals(g.variant())) {
@@ -857,6 +882,55 @@ public final class ReplayGate {
                 for (Planned p : planned) execute(c, e, runs, byName, p, settings.getOrDefault(p.name, Json.object()), runsOut, engineSummary);
             }
             return new Made(c, runs, generations, stores, runsOut, engineSummary, tmp);
+        }
+
+        /** {@link ReplayGate#runLive}: one captured recording on the engine, as {@link #runOnly} runs a scenario, its journals and the
+         *  oracle's run record kept. A run that crashed is returned with its failure. */
+        LiveMade runLive(String label, Path recording, JsonNode settings) throws Exception {
+            keepAll = true;
+            keepOracleRecord = true;
+            Files.createDirectories(out);
+            CoreGate.delete(out.resolve("runs")); CoreGate.delete(out.resolve("logs")); CoreGate.delete(out.resolve("diffs"));
+            Path tmp = Files.createTempDirectory("forseti-live-replay-");
+            try {
+                Context c = new Context(root, tmp, out.resolve("logs"), flags.getOrDefault("python", "python"));
+                c.scenarios = root.resolve("engine-fixtures/scenarios/shared");
+                c.trustedKeys = keys;
+                c.pipeline = new GateEvidence.Store(GateEvidence.PIPELINE, c.newDir("state"), false);
+                EngineRuns runs = new EngineRuns(List.of(label));
+                c.runs = runs;
+                ArrayNode generations = Json.JSON.createArrayNode(), stores = Json.JSON.createArrayNode(), runsOut = Json.JSON.createArrayNode();
+                ObjectNode engineSummary = Json.object();
+                Planned p = new Planned();
+                p.name = label;
+                p.r.name = label;
+                p.r.label = label.replace('/', '.').replace('@', '.');
+                p.scenario = recording.resolve(Recording.MANIFEST);
+                try {
+                    p.work = Files.createDirectories(out.resolve("runs").resolve(p.r.label));
+                    Recording rec = Recording.open(recording);
+                    rec.verifyDigests();
+                    rec.verifyBatches();
+                    p.r.recording = recording;
+                    p.r.registry = registry;
+                    p.r.manifest = rec.manifest();
+                    p.r.expected = rec.expected();
+                    p.r.synthetic = rec.manifest().path("synthetic").asBoolean(false);
+                    p.r.manifestSha256 = Canonical.digestOf(Files.readAllBytes(recording.resolve(Recording.MANIFEST)));
+                    p.r.lockLine = "captured recording (" + rec.batches().size() + " cuts)";
+                } catch (Exception | Error x) { p.r.failure = "crashed: " + x; }
+                try (ReplayEngine e = openOrClean(tmp)) {
+                    c.w1Form = e.w1Form();
+                    ReplayEngine.ControlStore pipeline = e.controlStore(GateEvidence.PIPELINE);
+                    stores.add(pipeline.toJson());
+                    register(c, e, pipeline, List.of(p), generations, stores);
+                    c.registrations = generations;
+                    execute(c, e, runs, Map.of(p.name, p), p, settings == null ? Json.object() : settings, runsOut, engineSummary);
+                }
+                return new LiveMade(runs.runs.get(label), p.work, generations, engineSummary);
+            } finally {
+                CoreGate.delete(tmp);
+            }
         }
 
         /** The engine, or, when it cannot be opened (no Docker, no broker), {@code tmp} removed and the failure rethrown. */

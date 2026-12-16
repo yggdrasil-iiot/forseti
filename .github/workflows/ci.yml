@@ -3,6 +3,11 @@ on:
   push: {branches: [main]}
   pull_request:
   workflow_dispatch:
+    inputs:
+      live-recording:
+        description: "flink-live-replay: the captured recording directory (repository-relative) the live replay of test F1-06 replays"
+        type: string
+        default: fixtures/live-recordings/bridge-hold
 permissions: {contents: read}
 # A newer push to the same pull request cancels the older run; pushes to main always run to the end.
 concurrency:
@@ -502,6 +507,98 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: flink-requirements, path: forseti/build/requirements/, if-no-files-found: error}
+  # Test F1-06 of work item F1 (docs/FLINK-GATE.md, "Live replay of a captured recording"), on manual runs only: one captured recording
+  # (the input live-recording, by default the committed bridge-hold capture, whose held-back bridge delivers late records) replayed on
+  # the Flink engine through the engine-neutral replay path and compared with the oracle at every cut. Its reference is registered first,
+  # in a job of its own, from the capture and the registry alone (forseti recordings live-reference); its SHA-256 is this job's output
+  # and every replay job checks the reference it downloads against it, never deriving one from a run. The replay must pass; each of the
+  # three controls (one cut removed from Flink's list, from the oracle's, from both) must exit 1 with that cut reported missing, which
+  # scripts/check-control-report.py checks (layout live).
+  flink-live-reference:
+    name: flink live replay, register the reference
+    if: github.event_name == 'workflow_dispatch'
+    needs: [flink-package]
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.register.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {path: forseti}
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: {java-version: '17.0.21+9', distribution: temurin}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: flink-engine, path: forseti}
+      - name: Register the reference before any engine runs
+        id: register
+        working-directory: forseti
+        env: {LIVE_RECORDING: "${{ inputs.live-recording || 'fixtures/live-recordings/bridge-hold' }}"}
+        run: |
+          sha=$(java -jar cli/target/forseti.jar recordings live-reference "$LIVE_RECORDING" --registry fixtures/live/registry --out build/live-reference/reference.json)
+          echo "$sha" | grep -Eq '^[0-9a-f]{64}$'
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "reference $sha of $LIVE_RECORDING"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: flink-live-reference, path: forseti/build/live-reference/, if-no-files-found: error}
+  flink-live-replay:
+    name: flink live replay ${{ matrix.control }}
+    if: github.event_name == 'workflow_dispatch'
+    needs: [flink-package, flink-live-reference]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        control: [none, drop-cut-flink, drop-cut-oracle, drop-cut-both]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {path: forseti}
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: {java-version: '17.0.21+9', distribution: temurin}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: '3.13.18'}
+      - name: Install the oracle
+        working-directory: forseti/oracle
+        run: python -m pip install -e ".[dev]"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: flink-engine, path: forseti}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: flink-live-reference, path: forseti/build/live-reference}
+      - name: Live replay
+        working-directory: forseti
+        env:
+          CONTROL: "${{ matrix.control }}"
+          SHA: "${{ needs.flink-live-reference.outputs.sha256 }}"
+          LIVE_RECORDING: "${{ inputs.live-recording || 'fixtures/live-recordings/bridge-hold' }}"
+        run: |
+          echo "$SHA  build/live-reference/reference.json" | sha256sum -c -
+          args=(gate --engine flink --live-recording "$LIVE_RECORDING" --registry fixtures/live/registry --reference build/live-reference/reference.json
+            --reference-sha256 "$SHA" --out "build/flink-live/$CONTROL" --python "$(command -v python)")
+          if [ "$CONTROL" != none ]; then args+=(--negative-control "$CONTROL"); fi
+          set +e
+          /usr/bin/time -v -o "build/time-live-$CONTROL.txt" java -Xmx3g -Dforseti.flink.stage1.tm.task.heap=2g -Dforseti.flink.stage2.tm.task.heap=1g \
+            -Dforseti.engine.path=engine-flink/target/engine -jar cli/target/forseti.jar "${args[@]}"
+          rc=$?
+          set -e
+          python -I scripts/check-control-report.py "build/flink-live/$CONTROL/live-replay-report.json" "$rc" "$CONTROL" live --reference-sha256 "$SHA"
+      - name: Runner memory after the replay
+        if: always()
+        run: free -m; cat "forseti/build/time-live-${{ matrix.control }}.txt" || true
+      - name: Live replay report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: "flink-live-replay--${{ matrix.control }}"
+          path: |
+            forseti/build/flink-live/${{ matrix.control }}/live-replay-report.json
+            forseti/build/flink-live/${{ matrix.control }}/reference.json
+            forseti/build/flink-live/${{ matrix.control }}/reference.sha256
+            forseti/build/flink-live/${{ matrix.control }}/logs/
+            forseti/build/flink-live/${{ matrix.control }}/diffs/
+            forseti/build/flink-live/${{ matrix.control }}/runs/*/comparison.json
+            forseti/build/flink-live/${{ matrix.control }}/runs/*/oracle-run.json
+            forseti/build/flink-live/${{ matrix.control }}/runs/*/run/cuts.json
+            forseti/build/flink-live/${{ matrix.control }}/runs/*/run/run.json
+          if-no-files-found: error
   bifrost-seam:
     name: release reader against a head Bifrost publishes now
     runs-on: ubuntu-latest

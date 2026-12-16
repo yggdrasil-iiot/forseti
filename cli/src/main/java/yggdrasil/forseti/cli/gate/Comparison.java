@@ -53,6 +53,9 @@ final class Comparison {
     static final class Tally {
         long cuts, rowsCompared, dispositionsCompared, differences, oracleDigestMismatches;
         final Map<String, Long> differencesByTopic = new TreeMap<>();
+        /** The differences that are a key on one side only, per side ({@code oracle-only}: the core lacks it, a deletion or a row
+         *  never written; {@code core-only}: the oracle lacks it), counted in {@link #differences} too. */
+        final Map<String, Long> presenceDifferences = new TreeMap<>();
         final Map<String, Integer> keysAtLastCut = new TreeMap<>();
         final List<String> examples = new ArrayList<>();
         final Map<String, Integer> filesWritten = new HashMap<>();
@@ -329,6 +332,7 @@ final class Comparison {
                 Rev h = harness.get(key);
                 if (h == null) {
                     t.difference(topic, "cut " + cutId + " " + topic + " " + key + ": only in the oracle");
+                    t.presenceDifferences.merge("oracle-only", 1L, Long::sum);
                     t.keep(o, new Pending(cutId, topic, topic, key, true, inHand.get(key), null, ranges));
                 } else if (!h.digest().equals(e.getValue().digest())) {
                     boolean detail = t.examples.size() < 6 || t.keeps(cutId, topic);
@@ -342,6 +346,7 @@ final class Comparison {
             for (Map.Entry<String, Rev> e : harness.entrySet())
                 if (!om.containsKey(e.getKey())) {
                     t.difference(topic, "cut " + cutId + " " + topic + " " + e.getKey() + ": only in the core");
+                    t.presenceDifferences.merge("core-only", 1L, Long::sum);
                     if (t.keeps(cutId, topic)) t.keep(o, new Pending(cutId, topic, topic, e.getKey(), false, null, e.getValue().node(), ranges));
                 }
             t.keysAtLastCut.put(topic, harness.size());
@@ -363,6 +368,7 @@ final class Comparison {
                 List<String[]> mine = h.get(g);
                 if (mine == null) {
                     t.difference(ledger, "cut " + cutId + " " + ledger + " " + g + ": only in the oracle (" + e.getValue().judgement() + ")");
+                    t.presenceDifferences.merge("oracle-only", 1L, Long::sum);
                     t.keep(o, new Pending(cutId, ledger, name, e.getKey(), true, inHand.get(e.getKey()), null, ranges));
                     continue;
                 }
@@ -386,6 +392,7 @@ final class Comparison {
             for (String g : h.keySet())
                 if (!seen.contains(g)) {
                     t.difference(ledger, "cut " + cutId + " " + ledger + " " + g + ": only in the core");
+                    t.presenceDifferences.merge("core-only", 1L, Long::sum);
                     t.keep(o, new Pending(cutId, ledger, name, g, false, null, Json.object().put("deliveries", h.get(g).size()), ranges));
                 }
             t.keysAtLastCut.put(ledger, h.size());

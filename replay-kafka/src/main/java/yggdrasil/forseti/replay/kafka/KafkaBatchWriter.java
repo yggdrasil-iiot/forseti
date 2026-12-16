@@ -16,6 +16,7 @@ import yggdrasil.forseti.cli.recording.RoutingManifest;
 import yggdrasil.forseti.cli.replay.BatchWriter;
 import yggdrasil.forseti.cli.replay.CutBarrierRecord;
 import yggdrasil.forseti.cli.replay.OffsetMap;
+import yggdrasil.forseti.cli.replay.ReplayInput;
 import yggdrasil.forseti.cli.replay.ReplayTopics;
 import yggdrasil.forseti.core.canon.Canonical;
 import yggdrasil.forseti.core.cut.CutAssembler;
@@ -23,7 +24,7 @@ import yggdrasil.forseti.core.journal.Progress;
 
 /** {@link BatchWriter} over one idempotent producer with one request in flight, so each partition receives its records in the order
  *  they are sent. A batch is written in two acknowledged rounds: first the business records of every partition, in recording order, with
- *  their recorded key (UTF-8), headers (each a UTF-8 string) and value bytes as recorded (never re-serialized) to the recording's own
+ *  their recorded key (UTF-8), headers (each a UTF-8 string) and value bytes as recorded (never re-serialized; {@link ReplayInput}) to the recording's own
  *  partition, the broker offset of each added to the {@link OffsetMap}; then, on every partition, the cut's {@link CutBarrierRecord} whose
  *  {@code throughOffset} is the broker offset of the last business record the cut includes there. Record timestamps are the broker's
  *  ({@code LogAppendTime}); the recorded timestamps are not sent. A recorded record that carries the barrier header is refused. */
@@ -110,16 +111,12 @@ public final class KafkaBatchWriter implements BatchWriter {
         return new Written(b.cutId(), sent.size(), barriers.size(), brokerThrough, preNanos + Math.max(0, Math.min(ack, mapped)));
     }
 
+    /** The business record of one recording line: its conversion ({@link ReplayInput#of}, the record the live replay reference digests). */
     private static ProducerRecord<byte[], byte[]> record(String topic, int partition, Recording.Line l) {
+        ReplayInput in = ReplayInput.of(l);
         List<Header> hs = new ArrayList<>();
-        JsonNode h = l.record().headers();
-        if (h != null) h.fields().forEachRemaining(e -> {
-            if (e.getKey().equals(CutBarrierRecord.TYPE_HEADER)) throw new IllegalArgumentException("a recorded input carries the barrier header " + CutBarrierRecord.TYPE_HEADER);
-            if (!e.getValue().isTextual()) throw new IllegalArgumentException("a recorded header is not a string: " + e.getKey());
-            hs.add(new RecordHeader(e.getKey(), e.getValue().textValue().getBytes(StandardCharsets.UTF_8)));
-        });
-        byte[] key = l.record().key() == null ? null : l.record().key().getBytes(StandardCharsets.UTF_8);
-        return new ProducerRecord<>(topic, partition, null, key, Recording.valueBytes(l.bytes()), hs);
+        for (ReplayInput.Header h : in.headers()) hs.add(new RecordHeader(h.name(), h.value()));
+        return new ProducerRecord<>(topic, partition, null, in.key(), in.value(), hs);
     }
 
     private static RecordMetadata get(Future<RecordMetadata> f) {

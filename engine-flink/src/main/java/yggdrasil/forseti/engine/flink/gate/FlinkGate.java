@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Stream;
+import yggdrasil.forseti.cli.gate.LiveReplay;
 import yggdrasil.forseti.cli.gate.ReplayGate;
 import yggdrasil.forseti.cli.replay.ReplayTopics;
 import yggdrasil.forseti.core.Json;
@@ -29,12 +30,22 @@ import yggdrasil.forseti.engine.flink.job.JobSettings;
  * {@code --shard <name>}, {@code --aggregate <dir>}, {@code --negative-control <name>}, {@code --registry <dir>}
  * (fixtures/live/registry), {@code --registry-next <dir>} (fixtures/live/registry-next), {@code --trusted-keys <file>}
  * (fixtures/live/trusted-keys.jsonl). The repository root is the working directory.
+ *
+ * <p>{@code --live-recording <dir>} runs the live replay of test F1-06 instead ({@link LiveReplay}): one captured recording, checked
+ * against a reference registered before the engine starts, with {@code --reference <file> --reference-sha256 <hex>} (a reference
+ * registered earlier), {@code --negative-control drop-cut-flink|drop-cut-oracle|drop-cut-both} and {@code --drop-cut <id>}.
  */
 public final class FlinkGate {
   private FlinkGate() {}
 
   public static final ReplayGate.GateFiles FILES = new ReplayGate.GateFiles("gate/flink-assertions.json", "gate/flink-shards.json", "gate/flink-negative-controls.json");
-  static final Set<String> FLAGS = Set.of("engine", "out", "python", "kafka", "registry", "registry-next", "trusted-keys", "shard", "aggregate", "negative-control");
+  static final Set<String> FLAGS = flags();
+
+  private static Set<String> flags() {
+    Set<String> s = new TreeSet<>(List.of("engine", "out", "python", "kafka", "registry", "registry-next", "trusted-keys", "shard", "aggregate", "negative-control"));
+    s.addAll(LiveReplay.FLAGS);
+    return Set.copyOf(s);
+  }
 
   public static int main(String[] args, PrintStream out, PrintStream err) {
     Map<String, String> f = new LinkedHashMap<>();
@@ -47,10 +58,12 @@ public final class FlinkGate {
       if (f.put(a.substring(2), args[++i]) != null) { err.println("flag " + a + " given twice"); return 2; }
     }
     if (!"flink".equals(f.get("engine"))) { err.println("--engine flink"); return 2; }
+    for (String l : LiveReplay.FLAGS) if (!LiveReplay.asked(f) && f.containsKey(l)) { err.println("--" + l + " needs --live-recording"); return 2; }
     // the harness's own Kafka clients log through the engine path's slf4j-simple: warnings only
     System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", System.getProperty("org.slf4j.simpleLogger.defaultLogLevel", "warn"));
     f.put("engine-artifact", JobSettings.engineArtifact());
     Path root = Path.of("").toAbsolutePath();
+    if (LiveReplay.asked(f)) return LiveReplay.main("flink", f, "forseti " + String.join(" ", args), flags -> FlinkEngine.open(root, flags.getOrDefault("kafka", "docker"), out), out, err);
     return ReplayGate.main("flink", f, "forseti " + String.join(" ", args), FILES, flags -> FlinkEngine.open(root, flags.getOrDefault("kafka", "docker"), out), out, err);
   }
 
