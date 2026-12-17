@@ -113,4 +113,14 @@ class ThetaRetryTest {
     assertEquals(List.of(1), calls);
     assertFalse(Files.exists(work.resolve("attempt-1.json")));
   }
+
+  /** The self-test switch (CI's check of the retry on a real cluster) applies to the named run's first attempt under theta only. */
+  @Test void theSelfTestRefusalAppliesOnlyToTheNamedRunsFirstThetaAttempt() {
+    String run = "stage2-early@restart-21", theta = yggdrasil.forseti.cli.harness.Controls.NON_TRANSACTIONAL_OUTPUT;
+    assertTrue(FlinkRun.selftestRefusal(run, run, theta, 1));
+    assertFalse(FlinkRun.selftestRefusal(run, run, theta, 2));
+    assertFalse(FlinkRun.selftestRefusal(run, "stage2-early@restart-22i", theta, 1));
+    assertFalse(FlinkRun.selftestRefusal(run, run, null, 1));
+    assertFalse(FlinkRun.selftestRefusal(null, run, theta, 1));
+  }
 }

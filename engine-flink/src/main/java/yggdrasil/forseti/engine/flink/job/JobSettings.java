@@ -184,6 +184,11 @@ public final class JobSettings implements Serializable {
     n.set("pins", pins.toJson());
     n.set("stampedPins", stamped.toJson());
     if (control == null) n.putNull("negativeControl"); else n.put("negativeControl", control);
+    if (spec.has(SELFTEST_REFUSAL)) {
+      if (!spec.get(SELFTEST_REFUSAL).isBoolean() || stage != 2 || !Controls.NON_TRANSACTIONAL_OUTPUT.equals(control))
+        throw new IllegalArgumentException("job spec " + SELFTEST_REFUSAL + " applies to stage 2 under control theta only (stage " + stage + ", control " + control + ")");
+      if (spec.get(SELFTEST_REFUSAL).booleanValue()) n.put(SELFTEST_REFUSAL, true);
+    }
     ObjectNode er = n.putObject("evidenceRanges");
     spec.path("evidenceRanges").fields().forEachRemaining(e -> {
       if (!e.getValue().isArray() || e.getValue().size() != 2) throw new IllegalArgumentException("job spec evidenceRanges." + e.getKey());
@@ -213,6 +218,13 @@ public final class JobSettings implements Serializable {
 
   /** Control theta (spec 700, plan D9): the sinks are non-transactional at-least-once. */
   public boolean nonTransactional() { return Controls.NON_TRANSACTIONAL_OUTPUT.equals(negativeControl()); }
+
+  /** The job-spec field that makes stage 2 refuse at its first cut ({@link Stage2Stations#requireAgreement}): set by the harness only
+   *  for the CI self-test of control theta's retry, on the first attempt of one restart run (FlinkRun's {@code SELFTEST_PROPERTY}),
+   *  and refused anywhere else. Absent from every other job's settings. */
+  public static final String SELFTEST_REFUSAL = "selftestRefusal";
+
+  public boolean selftestRefusal() { return node().path(SELFTEST_REFUSAL).asBoolean(false); }
 
   /** The negative control the jobs apply, null for none. */
   public String negativeControl() { return node().path("negativeControl").isTextual() ? node().get("negativeControl").textValue() : null; }

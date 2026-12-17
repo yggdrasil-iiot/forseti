@@ -106,6 +106,16 @@ final class FlinkRun {
   /** One attempt of a restart run on its own generation: {@link #attempt}; {@code invalid} the attempts abandoned before it. */
   interface Attempt { ReplayEngine.Run run(ReplayEngine.Registered generation, int attemptNo, ArrayNode invalid) throws Exception; }
 
+  /** The system property of the CI self-test of control theta's retry: the label of one restart run (e.g. {@code stage2-early@restart-21})
+   *  whose first attempt's stage 2 refuses at its first cut ({@link JobSettings#SELFTEST_REFUSAL}), so the retry runs on a real cluster. */
+  static final String SELFTEST_PROPERTY = "forseti.selftest.thetaRefusal";
+
+  /** Whether the stage-2 job of attempt {@code attemptNo} of run {@code label} refuses for the self-test: only under control theta,
+   *  only the first attempt, only the run the property names. */
+  static boolean selftestRefusal(String property, String label, String control, int attemptNo) {
+    return property != null && property.equals(label) && Controls.NON_TRANSACTIONAL_OUTPUT.equals(control) && attemptNo == 1;
+  }
+
   /** The reason recorded for a control-theta attempt that stage 2 refused ({@link #thetaRefusal}), before the refusal's own message. */
   static final String THETA_REFUSAL = "theta: stage 2 refused disagreeing evidence topics before the gate observed the run, not a finding (owner decision 2026-12-17): ";
 
@@ -254,6 +264,8 @@ final class FlinkRun {
           Files.createDirectories(dir);
           ObjectNode spec = jobSpec(stage, bootstrap, prefix, names, g.generation(), mappings, rec, runId, artifact, jobEvidence, dir, control,
               req.causeKind());
+          if (stage == 2 && selftestRefusal(System.getProperty(SELFTEST_PROPERTY), req.label(), control, attemptNo))
+            spec.put(JobSettings.SELFTEST_REFUSAL, true);
           specs.put(stage, spec);
           Path specFile = specFile(dir, spec, 0);
           clusters.add(FlinkCluster.start(sup, name, dir, (stage == 1 ? Stage1Job.class : Stage2Job.class).getName(), specFile, Json.text(spec, "checkpointDir"),
