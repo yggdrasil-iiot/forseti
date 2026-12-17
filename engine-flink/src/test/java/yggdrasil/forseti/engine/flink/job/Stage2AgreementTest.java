@@ -29,6 +29,14 @@ class Stage2AgreementTest {
     assertThrows(IllegalStateException.class, () -> Stage2Stations.requireAgreement("s", progress(51, List.of()), progress(51, List.of(50L))));
   }
 
+  /** The CI self-test of control theta's retry: stage 2 refuses agreeing heads too, naming the self-test; without it they agree. */
+  @Test void theSelfTestRefusesAgreeingHeads() {
+    IllegalStateException e = assertThrows(IllegalStateException.class,
+        () -> Stage2Stations.requireAgreement("s", progress(50, List.of()), progress(50, List.of()), true));
+    assertEquals("s: self-test refusal (selftestRefusal) at cut 50/50", e.getMessage());
+    assertDoesNotThrow(() -> Stage2Stations.requireAgreement("s", progress(50, List.of()), progress(50, List.of()), false));
+  }
+
   /** The record a refusing subtask leaves in the job evidence before the job fails (control theta's retry signal). */
   @Test void theRefusalRecordNamesTheStationAndBothHeads() {
     var n = Stage2Stations.refusal("site-019:line2:station3", 1, 0, "l0-a0", progress(50, List.of()), progress(51, List.of(50L)), "m");

@@ -261,7 +261,14 @@ public final class Stage2Stations extends AbstractStreamOperator<Out> implements
   /** The heads of a station's two evidence queues announce one cut: the same {@code cutId} and the same {@code mergedCutIds} (one stage-1
    *  writer writes both). Anything else is a stage-1 output stage 2 cannot apply (a cut announced on one journal only, then merged into the
    *  next): the job fails here, before the cut is observed or any progress is written. */
-  static void requireAgreement(String station, Progress.Stage1 pw, Progress.Stage1 ps) {
+  static void requireAgreement(String station, Progress.Stage1 pw, Progress.Stage1 ps) { requireAgreement(station, pw, ps, false); }
+
+  /** {@link #requireAgreement}, or, with {@code selftest} ({@link JobSettings#selftestRefusal}), a refusal at the first cut whatever the
+   *  heads say: the CI self-test of control theta's retry forces the refusal the engine otherwise gives only on an intermittent torn
+   *  publication, so the retry runs on a real cluster. */
+  static void requireAgreement(String station, Progress.Stage1 pw, Progress.Stage1 ps, boolean selftest) {
+    if (selftest)
+      throw new IllegalStateException(station + ": self-test refusal (" + JobSettings.SELFTEST_REFUSAL + ") at cut " + pw.cutId() + "/" + ps.cutId());
     if (pw.cutId() != ps.cutId() || !pw.mergedCutIds().equals(ps.mergedCutIds()))
       throw new IllegalStateException(station + ": the evidence topics disagree on cut " + pw.cutId() + "/" + ps.cutId() + " merged " + pw.mergedCutIds() + "/" + ps.mergedCutIds());
   }
@@ -287,7 +294,7 @@ public final class Stage2Stations extends AbstractStreamOperator<Out> implements
       Segment wr = st.peek(Stage1.WORK_RECORDS), sm = st.peek(Stage1.SAMPLES);
       if (wr == null || sm == null) return;
       Progress.Stage1 pw = wr.progress(), ps = sm.progress();
-      try { requireAgreement(st.name, pw, ps); }
+      try { requireAgreement(st.name, pw, ps, settings.selftestRefusal()); }
       catch (IllegalStateException e) {
         // the refusal recorded before the job fails; a write that fails never replaces the refusal itself
         try { Writers.evidence(settings, REFUSAL_EVIDENCE + initRecord.path("subtask").intValue() + "-" + incarnation,
