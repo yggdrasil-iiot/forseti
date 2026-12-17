@@ -22,6 +22,28 @@ public final class KafkaTopicManager implements TopicManager {
         List<NewTopic> l = new ArrayList<>();
         for (ReplayTopics.Spec s : topics) l.add(new NewTopic(s.name(), s.partitions(), (short) 1).configs(new HashMap<>(s.configs())));
         get(admin.createTopics(l).all(), "create topics");
+        // The create call completes when the controller has the topics; a broker's metadata can still miss them for a moment, so a
+        // describe right after it saw every new topic as absent (R-TOPIC-RETENTION "does not exist"). Wait until they are listed.
+        Set<String> names = new TreeSet<>();
+        for (ReplayTopics.Spec s : topics) names.add(s.name());
+        awaitListed(names, () -> get(admin.listTopics().names(), "list topics"), VISIBLE_TIMEOUT_MS, 200);
+    }
+
+    /** How long {@link #create} waits for new topics to be listed before it returns; a topic still missing then is reported by the
+     *  topic-settings assertion as missing, as before. */
+    static final long VISIBLE_TIMEOUT_MS = 30_000;
+
+    /** Polls {@code listed} every {@code pollMs} until it holds every name in {@code names} or {@code timeoutMs} passed; returns the
+     *  names still missing (empty when all were listed). */
+    static Set<String> awaitListed(Set<String> names, java.util.function.Supplier<Set<String>> listed, long timeoutMs, long pollMs) {
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        while (true) {
+            Set<String> missing = new TreeSet<>(names);
+            missing.removeAll(listed.get());
+            if (missing.isEmpty() || System.nanoTime() >= deadline) return missing;
+            try { Thread.sleep(pollMs); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); return missing; }
+        }
     }
 
     @Override public Map<String, ReplayTopics.Observed> describe(Collection<String> names) {
