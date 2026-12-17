@@ -28,7 +28,8 @@ import yggdrasil.forseti.core.input.Inputs;
  *  optional member field reach both readers. Per record the two readers agree on the payload digest and its rule (JCS, or raw bytes
  *  for a record holding a signed infinity), on which members are rejected (NaN and unsupported types: value null) and on which member
  *  values are infinite (the literal 1e400, spec reason {@code non-finite}). The Q-wire v1 missing members (value null, with or without
- *  {@code missingReason}) reach both readers too, so they also agree on the digest of a record that carries the new field. */
+ *  {@code missingReason}) reach both readers too, so they also agree on the digest of a record that carries the new field, and on the
+ *  {@code missingReason} each refused null member carries, with whether the contract lists it (owner decision 2026-12-17). */
 class InputRoundTripTest {
     static final String PYTHON = System.getProperty("forseti.python", "python");
 
@@ -66,13 +67,17 @@ class InputRoundTripTest {
         Map<String, Object> v = new LinkedHashMap<>();
         v.put("digest", read.record().payloadDigest().sha256());
         v.put("rule", read.record().payloadDigest().rule());
-        List<String> rejected = new ArrayList<>(), infinite = new ArrayList<>();
+        List<String> rejected = new ArrayList<>(), infinite = new ArrayList<>(), missing = new ArrayList<>();
         if (read.record().parsed() instanceof Inputs.ProcessMessage m) {
-            for (Inputs.MemberRejection x : m.rejectedMembers()) rejected.add(x.metric() + ":" + x.check());
+            for (Inputs.MemberRejection x : m.rejectedMembers()) {
+                rejected.add(x.metric() + ":" + x.check());
+                if (x.missingReason() != null) missing.add(x.metric() + ":" + x.missingReason() + ":" + x.missingReasonKnown());
+            }
             for (Inputs.Member x : m.members()) if (x.value().isDouble() && Double.isInfinite(x.value().doubleValue())) infinite.add(x.metric());
         }
         v.put("rejected", rejected);
         v.put("infinite", infinite);
+        v.put("missing", missing);
         return v;
     }
 
@@ -99,7 +104,12 @@ class InputRoundTripTest {
                     assertEquals(List.of("ReadFailed:value", "ReadTimeout:value", "StatusAbsent:value", "ValueAbsent:value", "TypeMismatch:value",
                         "Unplugged:value", "NoReason:value"), v.get("rejected"));
                     assertEquals(List.of("Normal", "BadWithValue"), m.members().stream().map(Inputs.Member::metric).toList(), "the members with a value stay");
-                } else assertEquals(List.of(), v.get("rejected"), Records.utf8(r.value()));
+                    assertEquals(List.of("ReadFailed:read-failed:true", "ReadTimeout:read-timeout:true", "StatusAbsent:status-absent:true",
+                        "ValueAbsent:value-absent:true", "TypeMismatch:type-mismatch:true", "Unplugged:sensor-unplugged:false"), v.get("missing"));
+                } else {
+                    assertEquals(List.of(), v.get("rejected"), Records.utf8(r.value()));
+                    assertEquals(List.of(), v.get("missing"), Records.utf8(r.value()));
+                }
                 messages++;
             } else {
                 Inputs.SessionEvent s = (Inputs.SessionEvent) read.record().parsed();
@@ -136,11 +146,12 @@ class InputRoundTripTest {
             "    for line in f:",
             "        r = json.loads(line)",
             "        x = inputs.read(r['topic'], base64.b64decode(r['value']))",
-            "        rejected, infinite = [], []",
+            "        rejected, infinite, missing = [], [], []",
             "        if not x.rejected and r['topic'] == 'ot.messages':",
-            "            rejected = [m + ':' + c for m, c in x.parsed.rejected_members]",
+            "            rejected = [m + ':' + c for m, c, _ in x.parsed.rejected_members]",
+            "            missing = [m + ':' + w + ':' + str(w in inputs.Q_WIRE_MISSING_REASONS).lower() for m, _, w in x.parsed.rejected_members if w is not None]",
             "            infinite = [m.metric for m in x.parsed.members if isinstance(m.value, float) and math.isinf(m.value)]",
-            "        out.append({'rejectedRecord': x.rejected, 'digest': x.payload_digest, 'rule': x.digest_rule, 'rejected': rejected, 'infinite': infinite})",
+            "        out.append({'rejectedRecord': x.rejected, 'digest': x.payload_digest, 'rule': x.digest_rule, 'rejected': rejected, 'infinite': infinite, 'missing': missing})",
             "json.dump(out, sys.stdout)", ""), StandardCharsets.UTF_8);
         Process p = new ProcessBuilder(PYTHON, "-I", script.toString(), in.toString()).start();
         byte[] stdout = p.getInputStream().readAllBytes();
@@ -157,6 +168,7 @@ class InputRoundTripTest {
             got.put("rule", o.get("rule").textValue());
             got.put("rejected", json.convertValue(o.get("rejected"), List.class));
             got.put("infinite", json.convertValue(o.get("infinite"), List.class));
+            got.put("missing", json.convertValue(o.get("missing"), List.class));
             assertEquals(expected.get(i), got, "record " + i);
         }
     }

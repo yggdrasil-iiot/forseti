@@ -593,8 +593,11 @@ class Stage1:
                 station = station_by_device[m.device] = self.station_of(m.device)
             aw = admission(d.cut, station)
             refs = _refs(d)   # the same for every member of the message (a refs dict is never changed in place)
-            for metric, check in m.rejected_members:
-                disps.append(Disposition(d, MESSAGES, inputs.sample_id(m, metric), "member:" + metric, "rejected", "schema-invalid", _refs(d, check)))
+            for metric, check, missing in m.rejected_members:
+                r = _refs(d, check)
+                if missing is not None:   # the refusal stays; the Q-wire v1 reason is recorded, known or not
+                    r["missingReason"], r["missingReasonKnown"] = missing, missing in inputs.Q_WIRE_MISSING_REASONS
+                disps.append(Disposition(d, MESSAGES, inputs.sample_id(m, metric), "member:" + metric, "rejected", "schema-invalid", r))
             for mem in m.members:
                 sid = inputs.sample_id(m, mem.metric)
                 skey = d.memo.get(("sample", mem.metric))

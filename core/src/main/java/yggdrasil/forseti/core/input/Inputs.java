@@ -11,8 +11,16 @@ public final class Inputs {
     public record InputRecord(Origin origin, String key, byte[] rawValue, JsonNode value, Object parsed, Ids.Digest payloadDigest) {}
     /** A process message member; every integer a Long read through Json.safeLong. A numeric {@code value} is a DoubleNode (binary64). */
     public record Member(String metric, JsonNode value, Long uaStatusCode, Long quality, Long sourceTs, Long serverTs) {}
-    /** A member that did not parse (its disposition is {@code member:<metric>} rejected schema-invalid); {@code check} names the field. */
-    public record MemberRejection(String metric, String check) {}
+    /** A member that did not parse (its disposition is {@code member:<metric>} rejected schema-invalid); {@code check} names the field.
+     *  {@code missingReason} is the member's Q-wire v1 {@code missingReason} string, as received, when the member is refused because its
+     *  {@code value} is null or absent; null otherwise (owner decision 2026-12-17: the refusal stays, its reason is recorded). */
+    public record MemberRejection(String metric, String check, String missingReason) {
+        public MemberRejection(String metric, String check) { this(metric, check, null); }
+        /** Whether {@code missingReason} is one of {@link #Q_WIRE_MISSING_REASONS}; an unknown string is still recorded. */
+        public boolean missingReasonKnown() { return missingReason != null && Q_WIRE_MISSING_REASONS.contains(missingReason); }
+    }
+    /** The five {@code missing_reason} values of Muninn's Q-wire v1 contract (docs/contracts/upstream/q-wire.md), in table order. */
+    public static final List<String> Q_WIRE_MISSING_REASONS = List.of("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch");
     public record ProcessMessage(String edge, String device, long birthPublishTs, long bdSeq, long seq, long publishTs, Long bridgeReceivedAt,
                                  String definitionSha256, List<Member> members, List<MemberRejection> rejectedMembers) {}
     /** A session event. {@code birthPublishTs} and {@code atSeq} are null only for the birthless {@code session-ambiguous} variant

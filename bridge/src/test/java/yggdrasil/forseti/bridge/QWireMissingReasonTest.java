@@ -170,5 +170,8 @@ class QWireMissingReasonTest {
         assertEquals(List.of("ReadFailed:value", "ReadTimeout:value", "StatusAbsent:value", "ValueAbsent:value", "TypeMismatch:value",
             "Unplugged:value", "NoReason:value"), p.rejectedMembers().stream().map(x -> x.metric() + ":" + x.check()).toList());
         assertEquals(List.of("Normal", "BadWithValue"), p.members().stream().map(Inputs.Member::metric).toList());
+        // owner decision 2026-12-17: the refusal carries the reason as written, and whether the contract lists it
+        assertEquals(List.of("read-failed:true", "read-timeout:true", "status-absent:true", "value-absent:true", "type-mismatch:true",
+            "sensor-unplugged:false", "null:false"), p.rejectedMembers().stream().map(x -> x.missingReason() + ":" + x.missingReasonKnown()).toList());
     }
 }

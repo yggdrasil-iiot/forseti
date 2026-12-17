@@ -331,6 +331,7 @@ public final class Stage1 {
         for (Inputs.MemberRejection x : m.rejectedMembers()) {
             ObjectNode refs = Json.object();
             if (x.check() != null) refs.put("check", x.check());
+            if (x.missingReason() != null) refs.put("missingReason", x.missingReason()).put("missingReasonKnown", x.missingReasonKnown());
             c.disposition(r.origin(), Disposition.Part.member(x.metric()), kind, Ids.sampleId(m, x.metric()), digest, rule, Disposition.Reason.SCHEMA_INVALID, refs);
         }
         String originKey = Stage1State.originKey(r.origin());
