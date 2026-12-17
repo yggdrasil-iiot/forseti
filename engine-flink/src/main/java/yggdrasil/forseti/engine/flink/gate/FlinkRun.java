@@ -49,6 +49,7 @@ import yggdrasil.forseti.core.stage2.Stage2;
 import yggdrasil.forseti.engine.flink.job.JobSettings;
 import yggdrasil.forseti.engine.flink.job.Stage1Job;
 import yggdrasil.forseti.engine.flink.job.Stage2Job;
+import yggdrasil.forseti.engine.flink.job.Stage2Stations;
 import yggdrasil.forseti.replay.kafka.KafkaBatchWriter;
 import yggdrasil.forseti.replay.kafka.KafkaCompletionReader;
 import yggdrasil.forseti.replay.kafka.KafkaEvidenceCollector;
@@ -98,24 +99,75 @@ final class FlinkRun {
   static ReplayEngine.Run run(String bootstrap, Path root, ReplayEngine.Request req, FlinkCluster.Memory stage1Memory, FlinkCluster.Memory stage2Memory) throws Exception {
     Restarts.Restart restart = req.restart();
     if (restart == null) return attempt(bootstrap, root, req, req.generation(), stage1Memory, stage2Memory, null, 1, Json.JSON.createArrayNode());
-    // a restart run (plan D8): each attempt a fresh run on a generation of its own; an invalid attempt is recorded and repeated, and
-    // after the last one the injection is an error, never a pass
+    boolean theta = Controls.NON_TRANSACTIONAL_OUTPUT.equals(req.negativeControl());
+    return attempts(restart, theta, req.work(), (gen, no, invalid) -> attempt(bootstrap, root, req, gen, stage1Memory, stage2Memory, restart, no, invalid));
+  }
+
+  /** One attempt of a restart run on its own generation: {@link #attempt}; {@code invalid} the attempts abandoned before it. */
+  interface Attempt { ReplayEngine.Run run(ReplayEngine.Registered generation, int attemptNo, ArrayNode invalid) throws Exception; }
+
+  /** The reason recorded for a control-theta attempt that stage 2 refused ({@link #thetaRefusal}), before the refusal's own message. */
+  static final String THETA_REFUSAL = "theta: stage 2 refused disagreeing evidence topics before the gate observed the run, not a finding (owner decision 2026-12-17): ";
+
+  /** The attempts of a restart run (plan D8): each a fresh run on a generation of its own ({@link Restarts.Restart#attempts}, at most
+   *  {@link Restarts#ATTEMPTS}); an invalid attempt is recorded ({@code attempt-<n>.json}, its cluster files kept as
+   *  {@code flink-attempt-<n>}) and repeated, and after the last one the injection is an error, never a pass. An attempt is invalid when
+   *  its injection evidence is missing or ambiguous ({@link RestartInjector.Invalid}), and, under control theta only ({@code theta}),
+   *  when its stage-2 job stopped on its own on the agreement refusal ({@link #thetaRefusal}): the engine failed closed on the torn
+   *  publication before the gate could observe the duplicates, losses or revision gaps control theta must find, so the same injection
+   *  runs again (owner decision 2026-12-17; such an attempt is never a finding, and its committed output is kept as
+   *  {@code run-attempt-<n>}). Any other failure, under theta or not, ends the run as before. */
+  static ReplayEngine.Run attempts(Restarts.Restart restart, boolean theta, Path work, Attempt run) throws Exception {
     ArrayNode attempts = Json.JSON.createArrayNode();
     for (int i = 0; i < restart.attempts().size(); i++) {
-      try { return attempt(bootstrap, root, req, restart.attempts().get(i), stage1Memory, stage2Memory, restart, i + 1, attempts); }
+      ObjectNode a;
+      try { return run.run(restart.attempts().get(i), i + 1, attempts); }
       catch (RestartInjector.Invalid e) {
-        ObjectNode a = attempts.addObject().put("attempt", i + 1).put("valid", false).put("reason", e.getMessage());
+        a = attempts.addObject().put("attempt", i + 1).put("valid", false).put("reason", e.getMessage());
         Json.putSafe(a, "generation", restart.attempts().get(i).generation());
         // every phase observation of the abandoned attempt (describeTransactions, offsets, snapshots, timeline), on disk before the next
         a.set("injections", e.records);
-        Path flink = req.work().resolve("flink"), kept = req.work().resolve("flink-attempt-" + (i + 1));
-        delete(kept);
-        if (Files.exists(flink)) Files.move(flink, kept);
-        a.put("logs", kept.getFileName().toString());
-        Json.write(req.work().resolve("attempt-" + (i + 1) + ".json"), a);
+      } catch (ReplayEngine.Failed e) {
+        ObjectNode refusal = theta ? thetaRefusal(e, work.resolve("flink").resolve("evidence")) : null;
+        if (refusal == null) throw e;
+        a = attempts.addObject().put("attempt", i + 1).put("valid", false).put("reason", THETA_REFUSAL + refusal.path("message").asText());
+        Json.putSafe(a, "generation", restart.attempts().get(i).generation());
+        a.put("crash", e.toString());
+        a.set("refusal", refusal);
+        Path dumped = work.resolve("run"), keptRun = work.resolve("run-attempt-" + (i + 1));
+        delete(keptRun);
+        if (Files.exists(dumped)) { Files.move(dumped, keptRun); a.put("dump", keptRun.getFileName().toString()); }
       }
+      Path flink = work.resolve("flink"), kept = work.resolve("flink-attempt-" + (i + 1));
+      delete(kept);
+      if (Files.exists(flink)) Files.move(flink, kept);
+      a.put("logs", kept.getFileName().toString());
+      Json.write(work.resolve("attempt-" + (i + 1) + ".json"), a);
     }
-    throw new IllegalStateException("error: injection " + restart.kind().spec() + ": " + attempts.size() + " invalid attempts, never a pass (plan D8): " + attempts);
+    StringBuilder named = new StringBuilder();
+    for (JsonNode a : attempts) named.append(named.length() == 0 ? "" : "; ").append("attempt ").append(a.path("attempt").asInt()).append(": ").append(a.path("reason").asText());
+    throw new IllegalStateException("error: injection " + restart.kind().spec() + ": " + attempts.size() + " invalid attempts, never a pass (plan D8): " + named
+        + "; records " + attempts);
+  }
+
+  /** The stage-2 agreement refusal behind {@code x}, or null: {@code x} (or a cause) is a {@link ReplayEngine.Failed} of a job that
+   *  stopped on its own ({@link FlinkCluster.Exited}) in the stage-2 cluster, and a stage-2 subtask recorded the refusal in the run's job
+   *  evidence ({@code evidence}, {@link Stage2Stations#REFUSAL_EVIDENCE}) before its {@code requireAgreement} failed the job. The
+   *  failure's message is not read: when the JobManager exits it carries only the tail of the logs, which may not hold the exception. The
+   *  first refusal file in name order is returned. */
+  static ObjectNode thetaRefusal(Throwable x, Path evidence) {
+    ReplayEngine.Failed f = null;
+    for (Throwable t = x; t != null && f == null; t = t.getCause()) if (t instanceof ReplayEngine.Failed ff) f = ff;
+    if (f == null || !(f.getCause() instanceof FlinkCluster.Exited stopped) || !"stage2".equals(stopped.cluster) || !Files.isDirectory(evidence)) return null;
+    try (Stream<Path> s = Files.list(evidence)) {
+      for (Path p : s.filter(q -> q.getFileName().toString().startsWith(Stage2Stations.REFUSAL_EVIDENCE) && q.getFileName().toString().endsWith(".json")).sorted().toList()) {
+        JsonNode n = Json.read(p);
+        if (n instanceof ObjectNode o && o.path("message").isTextual()) return o.put("file", p.getFileName().toString());
+      }
+    } catch (IOException | RuntimeException e) {
+      return null;   // unreadable evidence: no structured refusal, the run fails as any other
+    }
+    return null;
   }
 
   /** One fresh run on {@code gen}: the whole run of {@link #run}, with the restart injection of {@code restart} when it is one. */

@@ -126,4 +126,53 @@ class FailedRunsTest {
         assertEquals("", tf.get(0).path("findings").asText());
         assertEquals("J-REVISION-CONTINUITY 2", tf.get(1).path("findings").asText());
     }
+
+    static final String REFUSED = "theta: stage 2 refused disagreeing evidence topics before the gate observed the run, not a finding (owner decision 2026-12-17): "
+        + "site-019:line2:station3: the evidence topics disagree on cut 50/51 merged []/[50]";
+
+    static ObjectNode thetaRun(String n, long revisionGaps) {
+        ObjectNode r = Json.object().put("name", n).putNull("failure");
+        r.putArray("plannedCutIds").add(1);
+        r.putArray("comparedCutIds").add(1);
+        r.put("equal", true);
+        r.putObject("findings").putObject("J-REVISION-CONTINUITY").put("count", revisionGaps);
+        return r;
+    }
+
+    /** Owner decision 2026-12-17: an attempt stage 2 refused is repeated by the engine adapter; the valid attempt's gate findings carry
+     *  the verdict and the refused attempt is listed with its reason, never counted as a finding. */
+    @Test void aRefusedThetaAttemptThenAnAttemptWithFindingsHoldsAndIsRecorded() {
+        Summaries s = new Summaries();
+        for (String n : List.of("stage2-early@restart-22i", "stage2-early@restart-22ii")) s.generationRuns.put(n, thetaRun(n, 2));
+        ObjectNode r = thetaRun("stage2-early@restart-22iv", 3);
+        ObjectNode rs = r.putObject("restart").put("kind", "22(iv)").put("status", "valid").put("attempt", 2);
+        rs.putArray("invalidAttempts").addObject().put("attempt", 1).put("valid", false).put("reason", REFUSED);
+        s.generationRuns.put("stage2-early@restart-22iv", r);
+        ArrayNode tf = Json.JSON.createArrayNode();
+        List<String> problems = new ArrayList<>();
+        ReplayGate.runProblems(s, tf, problems);
+        assertEquals(List.of(), problems);
+        assertEquals(3, tf.size());
+        JsonNode iv = tf.get(2);
+        assertEquals("J-REVISION-CONTINUITY 3", iv.path("findings").asText());
+        assertEquals(2, iv.path("attempt").asLong());
+        assertEquals(1, iv.path("invalidAttempts").size());
+        assertEquals(1, iv.path("invalidAttempts").get(0).path("attempt").asLong());
+        assertEquals(REFUSED, iv.path("invalidAttempts").get(0).path("reason").asText());
+    }
+
+    /** The bound exhausted: the run is crashed with the error naming every attempt, and the theta verdict fails. */
+    @Test void exhaustedThetaRetriesFailTheVerdictNamingTheAttempts() {
+        Summaries s = new Summaries();
+        String failure = "crashed: java.lang.IllegalStateException: error: injection 22(iv): 3 invalid attempts, never a pass (plan D8): attempt 1: " + REFUSED
+            + "; attempt 2: " + REFUSED + "; attempt 3: " + REFUSED + "; records []";
+        s.generationRuns.put("stage2-early@restart-22iv", Json.object().put("name", "stage2-early@restart-22iv").put("failure", failure));
+        ArrayNode tf = Json.JSON.createArrayNode();
+        List<String> problems = new ArrayList<>();
+        ReplayGate.runProblems(s, tf, problems);
+        assertEquals(List.of("stage2-early@restart-22iv: " + failure,
+            "stage2-early@restart-22iv: failed without a duplicate, loss or revision-gap finding (spec 700)"), problems);
+        assertEquals(failure, tf.get(0).path("failure").asText());
+        assertEquals("", tf.get(0).path("findings").asText());
+    }
 }

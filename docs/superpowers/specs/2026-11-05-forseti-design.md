@@ -698,7 +698,7 @@ Negative controls execute via `--negative-control <name>`. The gate must exit no
 | ε | `first-wins` | Fails 4 |
 | ζ | `station-granularity` | Ignores tool evidence; fails 16 |
 | η | `ignore-session-gap` | Fails 8 |
-| θ | `non-transactional-output` | An injected failure between writing output and committing state yields duplicates, losses or revision gaps; fails 21 and 22 |
+| θ | `non-transactional-output` | An injected failure between writing output and committing state yields duplicates, losses or revision gaps; fails 21 and 22. Note (owner decision 2026-12-17): an attempt whose engine refuses the torn publication before the gate observes it (Flink stage 2's agreement check) is recorded as invalid and the same injection is repeated, up to 3 attempts; the refusal is not a finding, and an exhausted bound fails the control |
 | ι | `wrong-rules-pin` | Cross-check of body `rulesDigest`, registered manifest and envelope pins fails; an output's own digest is never trusted |
 
 ### Proving the gates run

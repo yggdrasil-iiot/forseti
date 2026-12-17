@@ -28,4 +28,11 @@ class Stage2AgreementTest {
   @Test void theSameCutWithOtherMergedCutsFails() {
     assertThrows(IllegalStateException.class, () -> Stage2Stations.requireAgreement("s", progress(51, List.of()), progress(51, List.of(50L))));
   }
+
+  /** The record a refusing subtask leaves in the job evidence before the job fails (control theta's retry signal). */
+  @Test void theRefusalRecordNamesTheStationAndBothHeads() {
+    var n = Stage2Stations.refusal("site-019:line2:station3", 1, 0, "l0-a0", progress(50, List.of()), progress(51, List.of(50L)), "m");
+    assertEquals("{\"operator\":\"stage2-stations\",\"station\":\"site-019:line2:station3\",\"subtask\":1,\"launch\":0,\"incarnation\":\"l0-a0\","
+        + "\"cutIds\":[50,51],\"mergedCutIds\":[[],[50]],\"message\":\"m\"}", n.toString());
+  }
 }
