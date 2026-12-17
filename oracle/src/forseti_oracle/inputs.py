@@ -170,7 +170,7 @@ class Message:
     bridgeReceivedAt: int | None
     definitionSha256: str
     members: tuple
-    rejected_members: tuple  # (metric, check) of members that did not parse
+    rejected_members: tuple  # (metric, check, missingReason) of members that did not parse; see _missing_reason
 
 
 @dataclass(frozen=True)
@@ -223,6 +223,17 @@ def measurement_value(v):
         return math.inf if v >= 0 else -math.inf
 
 
+# The five ``missing_reason`` values of Muninn's Q-wire v1 contract (docs/contracts/upstream/q-wire.md), in table order.
+Q_WIRE_MISSING_REASONS = ("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch")
+
+
+def _missing_reason(check: str | None, m: dict) -> str | None:
+    """The Q-wire v1 ``missingReason`` of a member refused for a null or absent ``value``, when it is a string; None otherwise. It
+    never changes the refusal (``rejected schema-invalid``, ``check = value``, Q-wire W8; owner decision 2026-12-17)."""
+    reason = m.get("missingReason")
+    return reason if check == "value" and m.get("value") is None and isinstance(reason, str) else None
+
+
 def _member(metric: str, m: dict) -> Member:
     raw = m.get("value")
     if isinstance(raw, bool) or isinstance(raw, str):
@@ -256,7 +267,7 @@ def _message(v: dict) -> Message:
         try:
             members.append(_member(m["metric"], m))
         except SchemaInvalid as e:
-            rejected.append((m["metric"], e.check))
+            rejected.append((m["metric"], e.check, _missing_reason(e.check, m)))
     return Message(edge, device, birth, bd_seq, seq, publish, received, definition, tuple(members), tuple(rejected))
 
 

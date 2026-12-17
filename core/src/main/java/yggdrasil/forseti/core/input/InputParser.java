@@ -167,9 +167,16 @@ public final class InputParser {
         for (JsonNode m : ms) {
             String metric = m.get("metric").textValue();
             try { members.add(member(metric, m)); }
-            catch (Rejected r) { rejected.add(new Inputs.MemberRejection(metric, r.check())); }
+            catch (Rejected r) { rejected.add(new Inputs.MemberRejection(metric, r.check(), missingReason(r, m))); }
         }
         return new Inputs.ProcessMessage(edge, device, birth, bdSeq, seq, publishTs, received, definition, List.copyOf(members), List.copyOf(rejected));
+    }
+
+    /** The Q-wire v1 {@code missingReason} of a member refused for a null or absent {@code value}, when it is a string; null otherwise.
+     *  It never changes the refusal: the member stays {@code rejected schema-invalid} with {@code check = value} (Q-wire W8). */
+    private static String missingReason(Rejected r, JsonNode m) {
+        JsonNode v = m.get("value"), reason = m.get("missingReason");
+        return "value".equals(r.check()) && (v == null || v.isNull()) && reason != null && reason.isTextual() ? reason.textValue() : null;
     }
 
     private static Inputs.Member member(String metric, JsonNode m) {

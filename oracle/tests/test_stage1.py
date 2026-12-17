@@ -768,3 +768,82 @@ def test_a_seq_gap_is_closed_and_reversal_normalised():
     assert stage1._overlaps(ds.gaps, 7_000, 9_000) == [(5_000, 7_001)]   # an evaluation interval starting exactly at to
     assert stage1._overlaps(ds.gaps, 7_001, 9_000) == []
     assert ds.down == []   # a seq-gap rejects no sample
+
+
+# --- Q-wire v1 missing readings (W8; owner decision 2026-12-17) --------------------------------------------------------------
+# A member whose value is null stays rejected schema-invalid (refs.check = value); its missingReason is recorded in refs as the raw
+# string plus whether it is one of the contract's five reasons. core's Stage1MissingReasonTest builds the same message and pins the
+# same literal.
+MISSING_MEMBER_BODIES_DIGEST = "173643eaa960b99778391c917ddc791816f42999568cfd15818e517c8f00d466"
+
+
+def _missing(metric, reason):
+    m = member(metric, None, 0, T)
+    if reason is not None:
+        m["missingReason"] = reason
+    return m
+
+
+def _member_refs(d, delivery):
+    return {x.part: x for x in d.result.dispositions if x.delivery is delivery}
+
+
+def _refused(reason, known):
+    return {"check": "value", "missingReason": reason, "missingReasonKnown": known}
+
+
+def test_a_missing_member_stays_refused_and_carries_its_missing_reason():
+    d = Driver()
+    r = d.input(MESSAGES, d.message(NR1, T, [_missing("Torque", "value-absent"), _missing("Unplugged", "sensor-unplugged"),
+                                             _missing("NoReason", None), member("Running", True, 0, T)]))
+    d.cut()
+    got = _member_refs(d, r)
+    assert sorted(got) == ["member:NoReason", "member:Running", "member:Torque", "member:Unplugged"]
+    for metric in ("Torque", "Unplugged", "NoReason"):
+        assert (got["member:" + metric].disposition, got["member:" + metric].reason) == ("rejected", "schema-invalid")
+    assert got["member:Torque"].refs == _refused("value-absent", True)
+    assert got["member:Unplugged"].refs == _refused("sensor-unplugged", False)
+    assert got["member:NoReason"].refs == {"check": "value"}
+    assert (got["member:Running"].disposition, got["member:Running"].reason, got["member:Running"].refs) == ("accepted", "accepted", {})
+    # core's ledger body without inputKind (the oracle keys its dispositions by topic, core names the input kind)
+    bodies = {p: {"identity": x.identity, "payloadDigest": r.read.payload_digest, "disposition": x.disposition, "reason": x.reason,
+                  "refs": x.refs} for p, x in got.items()}
+    assert digest(bodies) == MISSING_MEMBER_BODIES_DIGEST
+
+
+@pytest.mark.parametrize("reason", ["read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch"])
+def test_every_contract_missing_reason_is_known(reason):
+    d = Driver()
+    r = d.input(MESSAGES, d.message(NR1, T, [_missing("Torque", reason), member("Running", True, 0, T)]))
+    d.cut()
+    assert _member_refs(d, r)["member:Torque"].refs == _refused(reason, True)
+
+
+def test_a_member_with_a_value_is_judged_as_before_even_with_a_stray_reason():
+    plain, stray = Driver(), Driver()
+    a = plain.input(MESSAGES, plain.message(NR1, T, [member("Torque", 20.5, 0, T)]))
+    b = stray.input(MESSAGES, stray.message(NR1, T, [dict(member("Torque", 20.5, 0, T), missingReason="read-failed")]))
+    plain.cut()
+    stray.cut()
+    x, y = _member_refs(plain, a)["member:Torque"], _member_refs(stray, b)["member:Torque"]
+    assert (y.disposition, y.reason, y.refs) == ("accepted", "accepted", {})
+    assert (x.identity, x.disposition, x.reason, x.refs) == (y.identity, y.disposition, y.reason, y.refs)
+
+
+def test_a_non_string_reason_or_another_refusal_is_not_recorded():
+    d = Driver()
+    r = d.input(MESSAGES, d.message(NR1, T, [dict(member("Torque", None, 0, T), missingReason=7),
+                                             dict(member("Unplugged", {}, 0, T), missingReason="read-failed"), member("Running", True, 0, T)]))
+    d.cut()
+    got = _member_refs(d, r)
+    assert got["member:Torque"].refs == {"check": "value"}
+    assert got["member:Unplugged"].refs == {"check": "value"}
+
+
+def test_an_absent_value_counts_as_null():
+    d = Driver()
+    m = _missing("Torque", "read-timeout")
+    del m["value"]
+    r = d.input(MESSAGES, d.message(NR1, T, [m, member("Running", True, 0, T)]))
+    d.cut()
+    assert _member_refs(d, r)["member:Torque"].refs == _refused("read-timeout", True)
