@@ -1080,7 +1080,10 @@ public final class ReplayGate {
     /** The part of a control verdict read from the run summaries ({@code evaluated}): every missing run, every failed run and every
      *  run not compared with the oracle at every cut is a problem. For control theta ({@code thetaFindings} not null, spec 700) the
      *  intended failure must come from duplicates, losses or revision gaps the gate found in each restart run (an integrity finding of
-     *  that kind, or an oracle difference), never from any other failure of I-21 or I-22; a run's {@code afterFailure} is never read. */
+     *  that kind, or an oracle difference), never from any other failure of I-21 or I-22; a run's {@code afterFailure} is never read.
+     *  Each restart run's {@code thetaFindings} entry lists its valid attempt and its invalid attempts with their reasons (an attempt the
+     *  engine refused on disagreeing evidence topics is repeated by the engine adapter and recorded there, never counted as a finding;
+     *  owner decision 2026-12-17), and a crashed run's failure. */
     static void runProblems(Summaries evaluated, ArrayNode thetaFindings, List<String> problems) {
         for (String m : evaluated.missing) problems.add("missing: " + m);
         for (JsonNode r : Injections.concat(evaluated.runs.values(), evaluated.generationRuns.values()))
@@ -1093,7 +1096,17 @@ public final class ReplayGate {
             List<String> kinds = new ArrayList<>();
             for (String id : THETA_FINDINGS) if (r.path("findings").path(id).path("count").asLong() > 0) kinds.add(id + " " + r.path("findings").path(id).path("count").asLong());
             if (r.has("equal") && !r.path("equal").asBoolean(true)) kinds.add("oracle differences");
-            thetaFindings.addObject().put("run", n).put("findings", String.join(", ", kinds));
+            ObjectNode tf = thetaFindings.addObject().put("run", n).put("findings", String.join(", ", kinds));
+            // every attempt of the injection, the invalid ones with their reasons (a stage-2 agreement refusal under theta among them,
+            // owner decision 2026-12-17): recorded, never a finding
+            if (r.path("restart").has("attempt")) Json.putSafe(tf, "attempt", r.path("restart").path("attempt").asLong());
+            ArrayNode inv = tf.putArray("invalidAttempts");
+            for (JsonNode a : r.path("restart").path("invalidAttempts")) {
+                ObjectNode ia = inv.addObject();
+                Json.putSafe(ia, "attempt", a.path("attempt").asLong());
+                ia.put("reason", a.path("reason").asText());
+            }
+            if (Summaries.failed(r)) tf.put("failure", r.path("failure").asText());
             if (kinds.isEmpty()) problems.add(n + ": failed without a duplicate, loss or revision-gap finding (spec 700)");
         }
         if (thetaFindings.isEmpty()) problems.add("theta: no restart run evaluated");

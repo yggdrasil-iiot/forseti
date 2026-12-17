@@ -266,12 +266,35 @@ public final class Stage2Stations extends AbstractStreamOperator<Out> implements
       throw new IllegalStateException(station + ": the evidence topics disagree on cut " + pw.cutId() + "/" + ps.cutId() + " merged " + pw.mergedCutIds() + "/" + ps.mergedCutIds());
   }
 
+  /** The prefix of the evidence file ({@code <evidenceDir>/<prefix><subtask>-<incarnation>.json}) a stage-2 subtask writes just before
+   *  {@link #requireAgreement} fails the job: the harness's structured signal that the engine refused disagreeing evidence topics
+   *  (control theta's retry, owner decision 2026-12-17), read only after the job stopped on its own. */
+  public static final String REFUSAL_EVIDENCE = "stage2-refusal-";
+
+  /** The refusal record: {@code {operator, station, subtask, launch, incarnation, cutIds: [wr, samples], mergedCutIds: [wr, samples], message}}. */
+  static ObjectNode refusal(String station, int subtask, long launch, String incarnation, Progress.Stage1 pw, Progress.Stage1 ps, String message) {
+    ObjectNode n = Json.object().put("operator", "stage2-stations").put("station", station).put("subtask", subtask);
+    Json.putSafe(n, "launch", launch);
+    n.put("incarnation", incarnation);
+    n.putArray("cutIds").add(pw.cutId()).add(ps.cutId());
+    ArrayNode merged = n.putArray("mergedCutIds");
+    for (Progress.Stage1 p : List.of(pw, ps)) { ArrayNode m = merged.addArray(); p.mergedCutIds().forEach(m::add); }
+    return n.put("message", message);
+  }
+
   private void tryCuts(Station st) {
     while (true) {
       Segment wr = st.peek(Stage1.WORK_RECORDS), sm = st.peek(Stage1.SAMPLES);
       if (wr == null || sm == null) return;
       Progress.Stage1 pw = wr.progress(), ps = sm.progress();
-      requireAgreement(st.name, pw, ps);
+      try { requireAgreement(st.name, pw, ps); }
+      catch (IllegalStateException e) {
+        // the refusal recorded before the job fails; a write that fails never replaces the refusal itself
+        try { Writers.evidence(settings, REFUSAL_EVIDENCE + initRecord.path("subtask").intValue() + "-" + incarnation,
+            refusal(st.name, initRecord.path("subtask").intValue(), settings.launch(), incarnation, pw, ps, e.getMessage())); }
+        catch (RuntimeException w) { e.addSuppressed(w); }
+        throw e;
+      }
       long cutId = pw.cutId();
       st.tracker.observe(Stage1.WORK_RECORDS, st.name, pw);
       st.tracker.observe(Stage1.SAMPLES, st.name, ps);
