@@ -171,6 +171,7 @@ class Message:
     definitionSha256: str
     members: tuple
     rejected_members: tuple  # (metric, check, missingReason) of members that did not parse; see _missing_reason
+    number: tuple | None = None   # (sampleStream, sampleSeq) of a Q-wire v2 message, None for a v1 one
 
 
 @dataclass(frozen=True)
@@ -254,6 +255,11 @@ def _message(v: dict) -> Message:
     publish = safe_int(v.get("publishTs"), "publishTs")
     received = _optional_int(v, "bridgeReceivedAt", "bridgeReceivedAt")
     definition = _text(v, "definitionSha256")
+    number = None
+    if v.get("sampleStream") is not None or v.get("sampleSeq") is not None:   # both or neither
+        if not _text(v, "sampleStream"):
+            raise SchemaInvalid("sampleStream")
+        number = (v["sampleStream"], safe_int(v.get("sampleSeq"), "sampleSeq"))
     ms = v.get("members")
     if not isinstance(ms, list):
         raise SchemaInvalid("members")
@@ -268,7 +274,7 @@ def _message(v: dict) -> Message:
             members.append(_member(m["metric"], m))
         except SchemaInvalid as e:
             rejected.append((m["metric"], e.check, _missing_reason(e.check, m)))
-    return Message(edge, device, birth, bd_seq, seq, publish, received, definition, tuple(members), tuple(rejected))
+    return Message(edge, device, birth, bd_seq, seq, publish, received, definition, tuple(members), tuple(rejected), number)
 
 
 def _nullable_int(obj: dict, field: str):

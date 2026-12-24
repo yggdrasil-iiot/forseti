@@ -380,7 +380,10 @@ public final class KafkaReferenceDriver {
                 InputParser.Read read = InputParser.read(new Inputs.Origin(topic, r.partition(), r.offset()), key, r.value());
                 if (clock != null && topic.equals(InputParser.MESSAGES)) clock.delivered(read.record(), !read.rejected());
                 Routing.Outcome o = router.route(read);
-                if (o instanceof Routing.Rejected x) rejects.add(x);
+                if (o instanceof Routing.Rejected x) {
+                    rejects.add(x);
+                    if (x.numberStation() != null) tasks.get(x.numberStation()).add(read.record());
+                }
                 else tasks.get(((Routing.Routed) o).station()).add(read.record());
                 return;
             }

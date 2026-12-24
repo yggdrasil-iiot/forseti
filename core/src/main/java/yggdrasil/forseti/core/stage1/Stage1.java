@@ -17,7 +17,7 @@ import yggdrasil.forseti.core.journal.*;
 import yggdrasil.forseti.core.rules.MemberCatalog;
 import yggdrasil.forseti.core.rules.RuleSet;
 
-/** The stage-1 decision function (rule sheet S2-S11; {@code plc-stamped} adds P1-P3 through {@link PlcStamped}: the visits are the
+/** The stage-1 decision function (rule sheet S2-S12; {@code plc-stamped} adds P1-P4 through {@link PlcStamped}: the visits are the
  *  stamped lifecycles instead of the occupancy joins, and under {@code crossCheck: none} an occupancy input is not read, so it has no
  *  output and changes no state). {@link #decide} reads only its arguments, the rule set
  *  and the negative controls it was constructed with: no clock, random, file, environment or static mutable state. It takes the state
@@ -87,7 +87,7 @@ public final class Stage1 {
             List<Inputs.Member> members = new ArrayList<>();
             for (Inputs.Member x : m.members()) members.add(new Inputs.Member(x.metric(), x.value(), x.uaStatusCode(), x.quality(), x.sourceTs() == null ? null : sequence, x.serverTs()));
             return new Inputs.InputRecord(r.origin(), r.key(), r.rawValue(), r.value(), new Inputs.ProcessMessage(m.edge(), m.device(), m.birthPublishTs(), m.bdSeq(), m.seq(), m.publishTs(), m.bridgeReceivedAt(),
-                m.definitionSha256(), List.copyOf(members), m.rejectedMembers()), r.payloadDigest());
+                m.definitionSha256(), List.copyOf(members), m.rejectedMembers(), m.number()), r.payloadDigest());
         }
         if (p instanceof Inputs.OccupancyEvent o) {
             ObjectNode v = ((ObjectNode) r.value()).deepCopy();
@@ -302,6 +302,7 @@ public final class Stage1 {
                 c.disposition(d.origin(), Disposition.Part.EVENT, "session", identity, d.payloadDigest(), d.digestRule(), Disposition.Reason.IDENTITY_CONFLICT, refs);
             }
         }
+        s.numbers.sessionsChanged();
         recompute(c, s.lastW1, null);
     }
 
@@ -320,8 +321,18 @@ public final class Stage1 {
         Stage1State s = c.s;
         Inputs.ProcessMessage m = (Inputs.ProcessMessage) r.parsed();
         String digest = r.payloadDigest().sha256(), rule = r.payloadDigest().rule(), kind = "message";
-        if (Sessions.view(s, s.lastW1).definitionChanged().contains(Sessions.sessionKey(m.edge(), m.device(), m.birthPublishTs(), m.bdSeq()))) {
-            c.disposition(r.origin(), Disposition.Part.MESSAGE, kind, Ids.messageId(m), digest, rule, Disposition.Reason.DEFINITION_MISMATCH, null);
+        String session = Sessions.sessionKey(m.edge(), m.device(), m.birthPublishTs(), m.bdSeq());
+        if (Sessions.view(s, s.lastW1).definitionChanged().contains(session)) {
+            if (Events.eventTime(r) != null) c.disposition(r.origin(), Disposition.Part.MESSAGE, kind, Ids.messageId(m), digest, rule, Disposition.Reason.DEFINITION_MISMATCH, null);
+            return;
+        }
+        Inputs.SampleNumber number = m.number();
+        Sessions.View proven = number == null ? null : view(s, s.lastW1);
+        String lifecycles = number == null || plc == null ? null : plc.derive(s).signature;
+        if (Events.eventTime(r) == null) {   // refused at the door for having no source time; only its number is read (S12)
+            if (number == null) return;
+            s.numbers.untimed(m.device(), number.stream(), number.seq(), m.publishTs(), PlcStamped.messageKey(m), session);
+            numbered(c, m.device(), proven, lifecycles, new TreeSet<>(), false);
             return;
         }
         JsonNode active = TextNode.valueOf("unknown");
@@ -344,12 +355,20 @@ public final class Stage1 {
         String before = snap != null && snap.valid() ? plc.derive(s).signature : null;
         if (snap != null) s.snapshots.put(snapKey, snap);
         if (before != null && !before.equals(plc.derive(s).signature)) full = true;
+        String messageKey = number == null ? null : PlcStamped.messageKey(m);
         for (Inputs.Member x : m.members()) {
             ObjectNode sampleId = Ids.sampleId(m, x.metric());
             String key = VisitClaim.text(sampleId), part = Disposition.Part.member(x.metric());
             String memberKey = valueKey(x.value()) + "|" + x.uaStatusCode() + "|" + x.sourceTs() + "|" + x.serverTs();
             Stage1State.Sample old = s.samples.get(key);
             if (old != null) {
+                if (number != null && old.memberKey.equals(memberKey) && !number.equals(old.number)) {   // the same message came without this number
+                    if (old.number == null) { old.number = number; s.samples.touch(key); }
+                    if (old.sourceTs != null && !old.replay) {
+                        s.numbers.sample(m.device(), number.stream(), number.seq(), Events.eventTime(r), messageKey, session, x.metric(), x.sourceTs());
+                        prove(s, s.measurements.get(measurementKey(old.device, old.metric, old.sourceTs)));
+                    }
+                }
                 if (old.memberKey.equals(memberKey)) { c.disposition(r.origin(), part, kind, sampleId, digest, rule, Disposition.Reason.IDENTICAL_REDELIVERY, null); continue; }
                 old.idConflict = true;   // one sampleId, two contents: both identity-conflict, the sample withdrawn
                 s.samples.touch(key);
@@ -361,13 +380,14 @@ public final class Stage1 {
                     boolean mine = o.equals(r.origin());
                     c.disposition(o, part, kind, sampleId, mine ? digest : old.payloadDigest, mine ? rule : old.digestRule, Disposition.Reason.IDENTITY_CONFLICT, refs);
                 }
+                if (old.sourceTs != null) prove(s, s.measurements.get(measurementKey(old.device, old.metric, old.sourceTs)));
                 full = true;
                 continue;
             }
             boolean replay = x.sourceTs() != null && aw != null && x.sourceTs() < aw - H;
             if (replay && controls.dropLate()) continue;   // the drop-late control: no sample, no replay-required disposition
             Stage1State.Sample smp = new Stage1State.Sample(sampleId, m.device(), x.metric(), memberKey, x.sourceTs(), x.uaStatusCode(), x.value(), active,
-                r.origin(), digest, rule, replay);
+                r.origin(), digest, rule, replay, number);
             s.samples.put(key, smp);
             s.messages.putIfAbsent(originKey, raw(r));
             touched.add(key);
@@ -378,6 +398,7 @@ public final class Stage1 {
                 Set<String> variants = variants(s, meas);
                 meas.sampleKeys.add(key);
                 s.measurements.touch(measurementKey(m.device(), x.metric(), x.sourceTs()));
+                if (number != null) s.numbers.sample(m.device(), number.stream(), number.seq(), Events.eventTime(r), messageKey, session, x.metric(), x.sourceTs());
                 if (!variants.isEmpty() && !(variants.size() == 1 && variants.contains(variantKey(smp)))) {   // measurement conflict
                     for (String k : meas.sampleKeys) {
                         Stage1State.Sample y = s.samples.get(k);
@@ -387,14 +408,53 @@ public final class Stage1 {
                         s.quarantine(ok);
                         c.disposition(y.origin, Disposition.Part.member(y.metric), kind, y.sampleId, y.payloadDigest, y.digestRule, Disposition.Reason.MEASUREMENT_CONFLICT, refs);
                     }
+                    prove(s, meas);
                     full = true;
                     continue;
                 }
             }
             c.disposition(r.origin(), part, kind, sampleId, digest, rule, Disposition.Reason.ACCEPTED, null);
         }
-        if (full) recompute(c, s.lastW1, null);
+        if (number != null) numbered(c, m.device(), proven, lifecycles, touched, full);
+        else if (full) recompute(c, s.lastW1, null);
         else if (!touched.isEmpty()) recompute(c, s.lastW1, touched);
+    }
+
+    private Sessions.View view(Stage1State s, Long w) { return Sessions.view(s, w, maxMissing, P); }
+
+    /** S12: a sample proves its number only while neither its measurement nor its delivery identity is in conflict. (An identity withdrawn
+     *  from a measurement leaves the others without a conflict, so both directions occur.) */
+    private void prove(Stage1State s, Stage1State.Measurement meas) {
+        if (meas == null) return;
+        boolean one = variants(s, meas).size() <= 1;
+        for (String k : meas.sampleKeys) {
+            Stage1State.Sample y = s.samples.get(k);
+            if (y.number == null) continue;
+            String message = PlcStamped.messageKey(y.sampleId);
+            if (!one || y.idConflict) s.numbers.withdraw(y.device, y.number.stream(), y.number.seq(), message, y.metric);
+            else s.numbers.sample(y.device, y.number.stream(), y.number.seq(), y.sourceTs, message, Sessions.sessionKey(y.sampleId.path("edge").textValue(), y.device,
+                y.sampleId.path("birthPublishTs").longValue(), y.sampleId.path("bdSeq").longValue()), y.metric, y.sourceTs);
+        }
+    }
+
+    /** The recomputation after a numbered message. Its number may prove or refute time far from its own samples: the device's samples whose
+     *  down state changed and the visits a changed interval overlaps are recomputed with the samples it added. */
+    private void numbered(Ctx c, String device, Sessions.View before, String lifecycles, Set<String> touched, boolean full) {
+        Stage1State s = c.s;
+        if (full || (lifecycles != null && !lifecycles.equals(plc.derive(s).signature))) { recompute(c, s.lastW1, null); return; }
+        Sessions.View now = view(s, s.lastW1);
+        List<Coverage.Interval> changed = new ArrayList<>(), down = new ArrayList<>();
+        difference(before.gaps(device), now.gaps(device), changed);
+        difference(now.gaps(device), before.gaps(device), changed);
+        for (Coverage.Interval x : before.down(device)) down.addAll(Coverage.subtract(List.of(x), now.down(device)));
+        for (Coverage.Interval x : now.down(device)) down.addAll(Coverage.subtract(List.of(x), before.down(device)));
+        if (!down.isEmpty()) s.samples.forEach((k, x) -> { if (x.sourceTs != null && x.device.equals(device) && Sessions.inside(down, x.sourceTs)) touched.add(k); });
+        if (!touched.isEmpty() || !changed.isEmpty()) recompute(c, s.lastW1, touched, changed);
+    }
+    /** Adds the intervals of {@code a} that {@code b} does not hold, one for one: S6 counts equal intervals too. */
+    private static void difference(List<Coverage.Interval> a, List<Coverage.Interval> b, List<Coverage.Interval> out) {
+        List<Coverage.Interval> have = new ArrayList<>(b);
+        for (Coverage.Interval x : a) if (!have.remove(x)) out.add(x);
     }
 
     private static Set<String> variants(Stage1State s, Stage1State.Measurement meas) {
@@ -431,15 +491,14 @@ public final class Stage1 {
         });
     }
 
-    /** S3 under plc-stamped: the visit's summary is kept so its lifecycle is never rebuilt; its snapshots and samples are dropped. */
+    /** S3 under plc-stamped: the visit's summary is kept so its lifecycle is never rebuilt; its samples are dropped. Its snapshots
+     *  leave by their own age (prunePlc): the equipment may have repeated the visit's IDs until just before the next visit's start. */
     private void expirePlc(Stage1State s, JsonNode visitRef) {
         String key = VisitClaim.keyOf(visitRef);
         VisitClaim v = null;
         for (VisitClaim x : plc.derive(s).visits) if (x.key.equals(key)) v = x;
         if (v == null) return;
         s.expired.put(key, new Stage1State.Expired(v.visitRef, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), v.onlineExpiresAt(H, L)));
-        String visitId = visitRef.path("visitId").asText();
-        s.snapshots.removeIf(x -> x.valid() && visitId.equals(x.visitId()) && s.station.equals(plc.stationOf(x.device())));
         s.deadlines.cancelAll(visitRef);
         dropSamples(s, x -> {
             Stage1State.Measurement m = x.sourceTs == null ? null : s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
@@ -476,6 +535,7 @@ public final class Stage1 {
             return !claimed && (x.sourceTs == null || x.sourceTs + tolE + H + L <= w);
         });
         if (plc != null) prunePlc(s, w);
+        pruneNumbers(s, w);
         List<Progress.BarrierRef> refs = new ArrayList<>();
         for (JsonNode b : cc.barrierRefs())
             refs.add(new Progress.BarrierRef(Json.safeLong(b.get("cutId"), "barrierRefs.cutId", Json.NON_NEGATIVE),
@@ -494,12 +554,12 @@ public final class Stage1 {
         s.touchHead();
     }
 
-    /** Under plc-stamped, at the cut close: snapshots of no online visit leave with their unclaimed samples (same bound), and the
+    /** Under plc-stamped, at the cut close: snapshots that no online visit reads and no visit still to come can need as its start's witness (P4) leave with their unclaimed samples (same bound), and the
      *  occupancy read for the cross-check leaves at its onlineExpiresAt (no summary: only an online occupant can mark a sample). */
     private void prunePlc(Stage1State s, long w) {
         Set<String> online = new HashSet<>();
         for (VisitClaim v : plc.derive(s).visits) online.add(v.visitRef.path("visitId").asText());
-        s.snapshots.removeIf(x -> (x.visitId() == null || !online.contains(x.visitId())) && x.sourceTs() != null && x.sourceTs() + tolE + H + L <= w);
+        s.snapshots.removeIf(x -> (x.visitId() == null || !online.contains(x.visitId())) && x.sourceTs() != null && x.sourceTs() + H + Math.max(tolE + L, plc.witnessMs()) <= w, plc.witnesses(s));
         if (!plc.crossCheck) return;
         Set<String> gone = new HashSet<>();
         for (VisitClaim v : VisitClaim.derive(s, controls.firstWins())) if (v.online() && v.onlineExpiresAt(H, L) <= w) gone.add(v.source + "\u0000" + v.arrivalEventId);
@@ -517,20 +577,32 @@ public final class Stage1 {
         });
     }
 
+    /** S12: a number stays while a visit that is online, or can still arrive, may read what it proves, start witness included. */
+    private void pruneNumbers(Stage1State s, long w) {
+        if (s.numbers.isEmpty()) return;
+        long from = w - tolE - H - L;
+        for (VisitClaim v : plc == null ? VisitClaim.derive(s, controls.firstWins()) : plc.derive(s).visits) if (v.online()) from = Math.min(from, v.enter);
+        s.numbers.prune(from - (maxMissing + 1) * P, maxMissing, P);
+    }
+
     // ===================================================================================================== recomputation
 
     /** Recomputes sample rows and work record bodies and emits those whose digest changed. {@code scope}: the sample keys a message added
      *  (only they and the visits whose J contains them can change), or null for everything (then the deadlines are re-registered). */
-    private void recompute(Ctx c, Long w, Set<String> scope) {
+    private void recompute(Ctx c, Long w, Set<String> scope) { recompute(c, w, scope, List.of()); }
+
+    /** {@code changed}: with a scope, the gap intervals that changed; the visits they overlap are recomputed too. */
+    private void recompute(Ctx c, Long w, Set<String> scope, List<Coverage.Interval> changed) {
         Stage1State s = c.s;
         PlcStamped.Frame frame = plc == null ? null : plc.derive(s);
         List<VisitClaim> visits = frame == null ? VisitClaim.derive(s, controls.firstWins()) : frame.visits;
         Attribution att = frame == null ? new Attribution(visits, tolE, tolL) : null;
         List<VisitClaim> occupants = frame != null && plc.crossCheck ? VisitClaim.derive(s, controls.firstWins()) : List.of();
         if (frame != null) identityConflicts(c, frame);
-        Sessions.View view = Sessions.view(s, w);
+        Sessions.View view = view(s, w);
         Collection<String> keys = scope == null ? new ArrayList<>(s.samples.keySet()) : scope;
         Set<String> affected = scope == null ? null : new HashSet<>();
+        if (affected != null) for (Coverage.Interval x : changed) for (VisitClaim v : visits) if (v.online() && x.overlaps(v.enter, WorkRecord.jEnd(v, w, H))) affected.add(v.key);
         Map<String, SampleRow.Outcome> outcomes = new HashMap<>();
         Set<String> measured = new TreeSet<>();
         for (String k : keys) {

@@ -66,7 +66,7 @@ class PlcDeriveIndexTest {
         return b.toString();
     }
 
-    private record Part(String device, long start, Long close, boolean change, long lastTrue, boolean trueAfterClose, String unitAtStart) {}
+    private record Part(String device, long start, Long close, boolean change, long lastTrue, boolean trueAfterClose, String unitAtStart, boolean witnessed) {}
 
     /** P2 over every stored snapshot, sorted again: the derivation before the index, kept as the reference. */
     static PlcStamped.Frame scan(PlcStamped plc, Stage1State s) {
@@ -99,7 +99,7 @@ class PlcDeriveIndexTest {
                         else if (close == null) close = y.sourceTs();
                     } else if (y.present() && close == null) { close = y.sourceTs(); change = true; }
                 }
-                parts.computeIfAbsent(v, k -> new ArrayList<>()).add(new Part(e.getKey(), start, close, change, lastTrue, after, l.get(i).unitId()));
+                parts.computeIfAbsent(v, k -> new ArrayList<>()).add(new Part(e.getKey(), start, close, change, lastTrue, after, l.get(i).unitId(), l.stream().anyMatch(x -> x.sourceTs() < start && start - x.sourceTs() <= plc.witnessMs())));
             }
         }
         List<VisitClaim> visits = new ArrayList<>();
@@ -124,6 +124,7 @@ class PlcDeriveIndexTest {
             for (Part p : ps) {
                 starts.add(p.start());
                 if (p.trueAfterClose()) after = true;
+                if (!p.witnessed()) c.unwitnessedStart = true;
                 if (p.close() == null) { allEnded = false; continue; }
                 closes.add(p.close());
                 minClose = minClose == null ? p.close() : Math.min(minClose, p.close());
@@ -138,7 +139,7 @@ class PlcDeriveIndexTest {
             visits.add(c);
             if (c.inputConflict) conflicting.put(c.key, ofVisit.get(v));
             sig.append(c.key).append('|').append(c.unitId).append('|').append(c.enter).append('|').append(c.leave).append('|').append(c.attributionEnd)
-                .append('|').append(c.inputConflict).append(c.missingVisitClose).append(c.inconsistentBoundary);
+                .append('|').append(c.inputConflict).append(c.missingVisitClose).append(c.inconsistentBoundary).append(c.unwitnessedStart);
             for (Part p : ps) {
                 spans.computeIfAbsent(p.device(), d -> new ArrayList<>()).add(new PlcStamped.Span(c, p.start(), p.close()));
                 sig.append('|').append(p.device()).append(':').append(p.start()).append('-').append(p.close());

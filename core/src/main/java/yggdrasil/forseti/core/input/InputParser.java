@@ -156,6 +156,7 @@ public final class InputParser {
         long birth = integer(v, "birthPublishTs"), bdSeq = integer(v, "bdSeq"), seq = integer(v, "seq"), publishTs = integer(v, "publishTs");
         Long received = optionalInteger(v, "bridgeReceivedAt", "bridgeReceivedAt", 0, Json.MAX_SAFE);
         String definition = text(v, "definitionSha256");
+        Inputs.SampleNumber number = number(v);
         JsonNode ms = v.get("members");
         if (ms == null || !ms.isArray()) throw new Rejected("members");
         Set<String> seen = new HashSet<>();
@@ -169,7 +170,15 @@ public final class InputParser {
             try { members.add(member(metric, m)); }
             catch (Rejected r) { rejected.add(new Inputs.MemberRejection(metric, r.check(), missingReason(r, m))); }
         }
-        return new Inputs.ProcessMessage(edge, device, birth, bdSeq, seq, publishTs, received, definition, List.copyOf(members), List.copyOf(rejected));
+        return new Inputs.ProcessMessage(edge, device, birth, bdSeq, seq, publishTs, received, definition, List.copyOf(members), List.copyOf(rejected), number);
+    }
+
+    /** The Q-wire v2 sample number: {@code sampleStream} and {@code sampleSeq} together or neither (absent or null: a v1 message). */
+    private static Inputs.SampleNumber number(JsonNode v) {
+        if (!v.hasNonNull("sampleStream") && !v.hasNonNull("sampleSeq")) return null;
+        String stream = text(v, "sampleStream");
+        if (stream.isEmpty()) throw new Rejected("sampleStream");
+        return new Inputs.SampleNumber(stream, integer(v, "sampleSeq"));
     }
 
     /** The Q-wire v1 {@code missingReason} of a member refused for a null or absent {@code value}, when it is a string; null otherwise.

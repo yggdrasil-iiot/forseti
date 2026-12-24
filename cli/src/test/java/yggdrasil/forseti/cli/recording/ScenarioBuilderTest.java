@@ -285,7 +285,7 @@ class ScenarioBuilderTest {
         assertEquals(1, all(nd, "mfg.occupancy").size());
         assertEquals("provisional", visit(nd.expected(), "visit-1").path("finalStatus").asText());
         // plc overlays on the smoke-plc shape (plc-identity, cross-check mismatch, mixed snapshot, id change, no visit end)
-        String id = "{\"type\":\"plc-identity\",\"station\":\"" + S1 + "\",\"equipment\":[\"" + S1 + "\",\"" + NR1 + "\"],\"visitId\":\"V1\",\"unit\":\"UNIT0000000000001\",\"present\":{\"from\":600000,\"to\":660000}}";
+        String id = "{\"type\":\"plc-identity\",\"station\":\"" + S1 + "\",\"equipment\":[\"" + S1 + "\",\"" + NR1 + "\"],\"visitId\":\"V1\",\"unit\":\"UNIT0000000000001\",\"present\":{\"from\":601000,\"to\":660000}}";
         Recording pm = build(small(true, inj("[" + id + ",{\"type\":\"plc-cross-check-mismatch\",\"station\":\"" + S1 + "\",\"from\":600000,\"to\":660000,\"otherUnit\":\"UNIT0000000000099\"},"
             + "{\"type\":\"mixed-snapshot\",\"device\":\"" + NR1 + "\",\"at\":610000}]")), "pm");
         assertEquals("V1", member(message(pm, NR1, 620000), "VisitId").get("value").asText());

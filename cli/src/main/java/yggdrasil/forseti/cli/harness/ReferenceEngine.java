@@ -112,7 +112,18 @@ public final class ReferenceEngine {
 
     public record Result(String runId, Path out, int cuts, ObjectNode runRecord) {}
 
-    public static Result run(Options o) {
+    public static Result run(Options o) { return run(o, null); }
+
+    /** @param lineage where the run reports its OpenLineage events, or null */
+    public static Result run(Options o, Lineage lineage) {
+        try { return execute(o, lineage); }
+        catch (RuntimeException | Error e) {
+            if (lineage != null) try { lineage.fail(e); } catch (RuntimeException | Error x) { e.addSuppressed(x); }
+            throw e;
+        }
+    }
+
+    private static Result execute(Options o, Lineage lineage) {
         // (1) the registered generation and its pinned snapshot
         FileGenerationStore store = new FileGenerationStore(o.state());
         Optional<GenerationStore.Entry> registered = store.registered(o.generation());
@@ -232,6 +243,7 @@ public final class ReferenceEngine {
         RejectCollector rejects2 = new RejectCollector(g.generation(), 2, null, incidentOrigins);
         Map<String, List<Integer>> subscribedAll = new LinkedHashMap<>(subscribed);
         subscribedAll.put(InputParser.INCIDENTS, List.copyOf(incidentPartitions));
+        if (lineage != null) lineage.start(g, registeredRowSha256, scope, pins, subscribedAll);
         // T1: an incident whose (source, incidentId) passed the door before goes to the station of its first routed revision, so that a
         // revision naming another station reaches Stage2.decide and is rejected station-change there
         Map<String, String> incidentStation = new HashMap<>();
@@ -275,7 +287,10 @@ public final class ReferenceEngine {
                 if (o.shuffle()) ContractOrder.shuffle(delivered, random);
                 for (InputParser.Read r : delivered) {
                     Routing.Outcome out = router.route(r);
-                    if (out instanceof Routing.Rejected x) rejects.add(x);
+                    if (out instanceof Routing.Rejected x) {
+                        rejects.add(x);
+                        if (x.numberStation() != null) tasks.get(x.numberStation()).add(r.record());
+                    }
                     else tasks.get(((Routing.Routed) out).station()).add(r.record());
                 }
                 // the cut's incidents: (throughOffsets[k-1], throughOffsets[k]] of every incident partition, through T1's door
@@ -354,6 +369,7 @@ public final class ReferenceEngine {
         ObjectNode record = RunRecord.build(new RunRecord.Facts(runId, g.generation(), registeredRowSha256, scope, o.seed(), o.shuffle(), o.replay(), originalSha,
             pins, manifestSha, digests, head.releaseSha256(), rules.rulesDigest(), jcsJava(), subscribedAll, consumed, cutLog.size(), o.command(), o.negativeControl()));
         RunRecord.write(o.out(), record);
+        if (lineage != null) lineage.complete(o.out(), manifestSha, consumed);
         return new Result(runId, o.out(), cutLog.size(), record);
     }
 

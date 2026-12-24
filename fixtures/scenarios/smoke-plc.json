@@ -18,13 +18,13 @@
   "telemetryFrom": 600000,
   "telemetryTo": 660000,
   "visits": [
-    {"unit": "UNIT0000000000001", "station": "synthetic-site:line2:station1", "enter": 600000, "leave": 660000, "tools": ["nutrunner1"], "visitSeq": 1}
+    {"unit": "UNIT0000000000001", "station": "synthetic-site:line2:station1", "enter": 601000, "leave": 660000, "tools": ["nutrunner1"], "visitSeq": 1}
   ],
   "toolActivity": {"startAfterEnter": 5000, "endBeforeLeave": 1000, "torque": {"min": 10.0, "max": 45.0}},
   "incidents": [],
   "batchMs": 30000,
   "tailMs": 751000,
   "injections": [
-    {"type": "plc-identity", "station": "synthetic-site:line2:station1", "equipment": ["synthetic-site:line2:station1", "synthetic-site:line2:station1:nutrunner1"], "visitId": "V1", "unit": "UNIT0000000000001", "present": {"from": 600000, "to": 660000}}
+    {"type": "plc-identity", "station": "synthetic-site:line2:station1", "equipment": ["synthetic-site:line2:station1", "synthetic-site:line2:station1:nutrunner1"], "visitId": "V1", "unit": "UNIT0000000000001", "present": {"from": 601000, "to": 660000}}
   ]
 }

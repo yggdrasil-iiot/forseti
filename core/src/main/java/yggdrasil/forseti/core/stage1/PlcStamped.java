@@ -19,6 +19,9 @@ import yggdrasil.forseti.core.rules.RuleSet;
  *      order does not matter: per equipment the earliest valid true starts, the earliest later valid false with the same ID ends, a
  *      later valid true with another ID closes it as {@code missing-visit-close}; equipment of one visit must agree on enter and
  *      leave and a true after the close is {@code inconsistent-visit-boundary}; two unit IDs for one visit ID is an input conflict;</li>
+ *  <li>P4: a start counts only when the equipment was seen just before it: its latest valid snapshot before the start is at most
+ *      {@code (maxMissingPeriods + 1) * expectedPeriodMs} older and, when both carry a sample number, no number between them is
+ *      missing; else the visit is {@code unwitnessed-visit-start}, because it may have started unseen;</li>
  *  <li>P3: {@link Frame#candidate} attributes a coherent sample of equipment q to the visit whose {@code [start, end)} on q contains
  *      its sourceTs, with no tolerance; {@link Frame#mismatch} is the {@code crossCheck: occupancy} diagnostic.</li></ul>
  *  Pure: it reads the rule set it was built with and the state it is given. */
@@ -33,6 +36,7 @@ final class PlcStamped {
     final String namespace;
     /** {@code crossCheck: occupancy}: the occupancy stream is read, for {@code identity-mismatch} only. */
     final boolean crossCheck;
+    private final long maxMissing, period;
     private final Map<String, Identity> identity = new TreeMap<>();
     private final Map<String, SortedSet<String>> ruleMetrics = new TreeMap<>();
     private final Map<String, String> stationOf = new TreeMap<>();
@@ -41,6 +45,8 @@ final class PlcStamped {
         AttributionRule a = rules.attribution();
         this.namespace = a.namespace().orElseThrow(() -> new IllegalStateException("plc-stamped rule without identity.namespace"));
         this.crossCheck = "occupancy".equals(a.crossCheck());
+        this.maxMissing = a.maxMissingPeriods();
+        this.period = a.expectedPeriodMs();
         MemberCatalog cat = rules.members();
         for (AttributionRule.IdentityMember im : a.identityMembers())
             identity.put(im.equipmentPath(), new Identity(cat.byMappingId().get(im.unitMemberRef()).metric(), cat.byMappingId().get(im.visitMemberRef()).metric(),
@@ -91,7 +97,7 @@ final class PlcStamped {
         ObjectNode samples = Json.object();
         for (String metric : id.metrics()) if (byMetric.containsKey(metric)) samples.set(metric, Ids.sampleId(m, metric));
         return new Stage1State.Snapshot(m.device(), coherent ? ts : max, coherent, valid, valid ? unit.value().textValue() : null,
-            valid ? visit.value().textValue() : null, valid ? present.value().booleanValue() : null, origin, payloadDigest, digestRule, samples);
+            valid ? visit.value().textValue() : null, valid ? present.value().booleanValue() : null, origin, payloadDigest, digestRule, samples, m.number());
     }
 
     String stationOf(String device) { return stationOf.get(device); }
@@ -104,7 +110,7 @@ final class PlcStamped {
     }
 
     /** The lifecycle of one visit ID on one equipment. */
-    private record Part(String device, long start, Long close, boolean change, long lastTrue, boolean trueAfterClose, String unitAtStart) {}
+    private record Part(String device, long start, Long close, boolean change, long lastTrue, boolean trueAfterClose, String unitAtStart, boolean witnessed) {}
 
     /** The derived lifecycles of one station: the online visits, every equipment's spans and the snapshots of each conflicting visit. */
     static final class Frame {
@@ -171,7 +177,7 @@ final class PlcStamped {
                 long lastTrue = close == null ? pv.last().ts() : pv.lower(close).ts();
                 boolean after = close != null && pv.higher(close) != null;
                 parts.computeIfAbsent(v, k -> new ArrayList<>()).add(new Part(e.getKey(), start, close == null ? null : close.ts(), change, lastTrue, after,
-                    d.all.get(first).unitId()));
+                    d.all.get(first).unitId(), witnessed(s, e.getKey(), d, first)));
             }
         }
         List<VisitClaim> visits = new ArrayList<>();
@@ -196,6 +202,7 @@ final class PlcStamped {
             for (Part p : ps) {
                 starts.add(p.start());
                 if (p.trueAfterClose()) after = true;
+                if (!p.witnessed()) c.unwitnessedStart = true;
                 if (p.close() == null) { allEnded = false; continue; }
                 closes.add(p.close());
                 minClose = minClose == null ? p.close() : Math.min(minClose, p.close());
@@ -210,7 +217,7 @@ final class PlcStamped {
             visits.add(c);
             if (c.inputConflict) conflicting.put(c.key, ofVisit(s, v));
             sig.append(c.key).append('|').append(c.unitId).append('|').append(c.enter).append('|').append(c.leave).append('|').append(c.attributionEnd)
-                .append('|').append(c.inputConflict).append(c.missingVisitClose).append(c.inconsistentBoundary);
+                .append('|').append(c.inputConflict).append(c.missingVisitClose).append(c.inconsistentBoundary).append(c.unwitnessedStart);
             for (Part p : ps) {
                 spans.computeIfAbsent(p.device(), d -> new ArrayList<>()).add(new Span(c, p.start(), p.close()));
                 sig.append('|').append(p.device()).append(':').append(p.start()).append('-').append(p.close());
@@ -218,6 +225,38 @@ final class PlcStamped {
             sig.append('\n');
         }
         return new Frame(visits, spans, conflicting, sig.toString(), s);
+    }
+
+    /** The furthest a start's witness may lie before it. */
+    long witnessMs() { return (maxMissing + 1) * period; }
+
+    /** The latest valid snapshot of the equipment before {@code first}'s sourceTs and at most {@link #witnessMs} older, or null. */
+    private Snapshots.Pos witness(Snapshots.Device d, Snapshots.Pos first) {
+        Snapshots.Pos p = d.all.lowerKey(new Snapshots.Pos(first.ts(), ""));
+        return p == null || first.ts() - p.ts() > witnessMs() ? null : p;
+    }
+
+    /** P4 for the start {@code first} on one equipment. */
+    private boolean witnessed(Stage1State s, String device, Snapshots.Device d, Snapshots.Pos first) {
+        Snapshots.Pos p = witness(d, first);
+        if (p == null) return false;
+        var a = d.all.get(p).number();
+        var b = d.all.get(first).number();
+        return a == null || b == null || s.numbers.of(device, maxMissing, period).unbroken(a.stream(), a.seq(), b.stream(), b.seq());
+    }
+
+    /** The keys of the snapshots that witness the start of a visit still online: they stay as long as it does. */
+    Set<String> witnesses(Stage1State s) {
+        Set<String> keys = new HashSet<>();
+        for (Map.Entry<String, Snapshots.Device> e : s.snapshots.devices().entrySet()) {
+            if (!s.station.equals(stationOf(e.getKey()))) continue;
+            for (Map.Entry<String, TreeSet<Snapshots.Pos>> v : e.getValue().present.entrySet()) {
+                if (s.expired.containsKey(VisitClaim.keyOf(visitRef(namespace, s.station, v.getKey())))) continue;
+                Snapshots.Pos p = witness(e.getValue(), v.getValue().first());
+                if (p != null) keys.add(p.key());
+            }
+        }
+        return keys;
     }
 
     /** Every valid snapshot of visit ID v at the station: equipment by equipment, each in P2 order. */

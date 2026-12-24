@@ -10,7 +10,7 @@ import yggdrasil.forseti.core.rules.MemberCatalog;
 import yggdrasil.forseti.core.stage1.Coverage.Interval;
 
 /** The work record body of a visit (spec 337-358 as serialized by the Task 1 insertion at line 353; rule sheet S5, S6, and P2 for
- *  {@code plc-stamped}, whose visits add {@code missing-visit-close} and {@code inconsistent-visit-boundary}).
+ *  {@code plc-stamped}, whose visits add {@code missing-visit-close}, {@code inconsistent-visit-boundary} and, P4, {@code unwitnessed-visit-start}).
  *  Key: {@code visitRef}. Body fields: {@code unitId, readPoint, visitSeq, status, retraction (only when retracted), insufficiencyReasons,
  *  interval {enter, leave, attributionEnd}, members, equipmentEvidence, samplesDigest, coverage, attributionMode, rulesDigest}. */
 final class WorkRecord {
@@ -132,6 +132,7 @@ final class WorkRecord {
         if (v.correctionConflict) reasons.add("correction-conflict");
         if (v.missingVisitClose) reasons.add("missing-visit-close");
         if (v.inconsistentBoundary) reasons.add("inconsistent-visit-boundary");
+        if (v.unwitnessedStart) reasons.add("unwitnessed-visit-start");
 
         boolean settled = v.leave != null && w != null && w >= v.leave + cfg.L;
         String retraction = v.retractionReason();

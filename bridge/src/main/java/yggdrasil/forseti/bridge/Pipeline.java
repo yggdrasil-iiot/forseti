@@ -46,6 +46,12 @@ public final class Pipeline {
     public BridgeCore core() { return core; }
 
     public void accept(Frame f, long now) {
+        if (f.isConnectionLost()) {
+            run.connectionLost();
+            if (log != null) log.append(f);
+            through(0, core.connectionLost(), now);
+            return;
+        }
         run.frame();
         if (log != null) log.append(f);
         frames(0, List.of(f), now);

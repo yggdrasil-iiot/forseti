@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:forseti:schema:lineage-facets:1.0.0",
+  "title": "OpenLineage facets of forseti: forseti_pins (run), forseti_offsets (input), forseti_journal (output)",
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "artifact": {"type": "object", "required": ["id", "version", "sha256"], "additionalProperties": false,
+      "properties": {"id": {"type": "string"}, "version": {"type": "string"}, "sha256": {"$ref": "#/$defs/sha256"}}},
+    "Pins": {
+      "description": "What the run judged with. job.runId is the event's run ID and stands in the pins of every journal row. recordingManifestSha256 only on COMPLETE.",
+      "type": "object",
+      "required": ["_producer", "_schemaURL", "generation", "registeredRowSha256", "rulesDigest", "head", "rules", "hierarchy", "bindings", "definitions", "job"],
+      "additionalProperties": false,
+      "properties": {
+        "_producer": {"type": "string", "format": "uri"},
+        "_schemaURL": {"type": "string", "format": "uri"},
+        "generation": {"type": "integer", "minimum": 1},
+        "registeredRowSha256": {"$ref": "#/$defs/sha256"},
+        "rulesDigest": {"$ref": "#/$defs/sha256"},
+        "recordingManifestSha256": {"$ref": "#/$defs/sha256"},
+        "head": {"type": "object", "required": ["stream", "headVersion", "headSha256", "attestationSha256", "statementSha256", "releaseId", "version", "releaseSha256"], "additionalProperties": false,
+          "properties": {"stream": {"type": "string"}, "headVersion": {"type": "integer"}, "headSha256": {"$ref": "#/$defs/sha256"}, "attestationSha256": {"$ref": "#/$defs/sha256"},
+            "statementSha256": {"$ref": "#/$defs/sha256"}, "releaseId": {"type": "string"}, "version": {"type": "string"}, "releaseSha256": {"$ref": "#/$defs/sha256"}}},
+        "rules": {"type": "object", "additionalProperties": {"$ref": "#/$defs/artifact"}},
+        "hierarchy": {"$ref": "#/$defs/artifact"},
+        "bindings": {"type": "object", "additionalProperties": {"$ref": "#/$defs/artifact"}},
+        "definitions": {"description": "device path to its governed definition", "type": "object",
+          "additionalProperties": {"type": "object", "required": ["templateRef", "version", "sha256"], "additionalProperties": false,
+            "properties": {"templateRef": {"type": "string"}, "version": {"type": "string"}, "sha256": {"$ref": "#/$defs/sha256"}}}},
+        "job": {"type": "object", "required": ["engine", "engineVersion", "artifactSha256", "runId", "routingDigest"],
+          "properties": {"engine": {"type": "string"}, "engineVersion": {"type": "string"}, "artifactSha256": {"$ref": "#/$defs/sha256"},
+            "runId": {"type": "string", "format": "uuid"}, "routingDigest": {"$ref": "#/$defs/sha256"}}}
+      }
+    },
+    "Offsets": {
+      "description": "Per partition, the half-open range [from, to) of offsets the run read.",
+      "type": "object", "required": ["_producer", "_schemaURL", "ranges"], "additionalProperties": false,
+      "properties": {
+        "_producer": {"type": "string", "format": "uri"},
+        "_schemaURL": {"type": "string", "format": "uri"},
+        "ranges": {"type": "object", "propertyNames": {"pattern": "^[0-9]+$"},
+          "additionalProperties": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}}
+      }
+    },
+    "Journal": {
+      "description": "The files of one journal, partition by partition, with the SHA-256 of their bytes.",
+      "type": "object", "required": ["_producer", "_schemaURL", "files"], "additionalProperties": false,
+      "properties": {
+        "_producer": {"type": "string", "format": "uri"},
+        "_schemaURL": {"type": "string", "format": "uri"},
+        "files": {"type": "object", "additionalProperties": {"$ref": "#/$defs/sha256"}}
+      }
+    }
+  }
+}

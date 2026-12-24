@@ -23,9 +23,15 @@ public sealed interface Emitted {
         Member withSourceOffset(long ms) { return sourceTs == null ? this : new Member(metric, value, uaStatusCode, quality, sourceTs + ms, serverTs, missingReason); }
     }
 
-    /** One Kafka record per Sparkplug DDATA message (Decision 13), keyed by device. */
+    /** One Kafka record per Sparkplug DDATA message (Decision 13), keyed by device. {@code sample} is the Q-wire v2 number of the
+     *  sample the message carries; null for a v1 message. */
     record ProcessMessage(String edge, String device, long birthPublishTs, long bdSeq, long seq, long publishTs, long bridgeReceivedAt,
-                          String definitionSha256, List<Member> members) implements Emitted {
+                          String definitionSha256, List<Member> members, SampleNumber sample) implements Emitted {
+        /** A v1 message: no sample number. */
+        public ProcessMessage(String edge, String device, long birthPublishTs, long bdSeq, long seq, long publishTs, long bridgeReceivedAt,
+                              String definitionSha256, List<Member> members) {
+            this(edge, device, birthPublishTs, bdSeq, seq, publishTs, bridgeReceivedAt, definitionSha256, members, null);
+        }
         /** The largest member sourceTs: the message's telemetry time candidate (spec line 263); null when no member carries one. */
         public Long eventTime() {
             Long t = null;
@@ -35,7 +41,7 @@ public sealed interface Emitted {
         ProcessMessage withSourceOffset(long ms) {
             List<Member> l = new ArrayList<>();
             for (Member m : members) l.add(m.withSourceOffset(ms));
-            return new ProcessMessage(edge, device, birthPublishTs, bdSeq, seq, publishTs, bridgeReceivedAt, definitionSha256, List.copyOf(l));
+            return new ProcessMessage(edge, device, birthPublishTs, bdSeq, seq, publishTs, bridgeReceivedAt, definitionSha256, List.copyOf(l), sample);
         }
     }
 

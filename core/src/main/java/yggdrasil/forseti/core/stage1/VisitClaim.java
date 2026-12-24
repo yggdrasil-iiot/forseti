@@ -24,6 +24,8 @@ final class VisitClaim {
     boolean arrivalDeclared, inputConflict, correctionConflict, overlap;
     /** plc-stamped (P2): closed by a VisitId change instead of a VisitPresent=false; equipment or a later true disagree on a boundary. */
     boolean missingVisitClose, inconsistentBoundary;
+    /** plc-stamped (P4): an equipment was not seen just before its first true, so the visit may have started earlier. */
+    boolean unwitnessedStart;
     String errorReason;
     Long attributionEnd;
     /** The delivery offset of the visit's first arriving delivery (its station's occupancy partition), {@code Long.MAX_VALUE} when it has

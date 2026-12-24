@@ -17,8 +17,12 @@ import yggdrasil.forseti.core.rules.RuleSet;
 public final class Routing {
     public sealed interface Outcome permits Routed, Rejected {}
     public record Routed(String station, Inputs.InputRecord record) implements Outcome {}
-    /** The disposition body and part of a rejected input; the adapter adds the key's generation and origin. */
-    public record Rejected(Inputs.InputRecord record, String part, Disposition.Body body) implements Outcome {}
+    /** The disposition body and part of a rejected input; the adapter adds the key's generation and origin. {@code numberStation} is
+     *  non-null for a numbered message refused only because no member has a source time: the adapter also gives the record to that
+     *  station, where its sample number counts as delivered (S12) and nothing else happens. */
+    public record Rejected(Inputs.InputRecord record, String part, Disposition.Body body, String numberStation) implements Outcome {
+        public Rejected(Inputs.InputRecord record, String part, Disposition.Body body) { this(record, part, body, null); }
+    }
 
     private final RuleSet rules;
     private final JsonNode definitions;
@@ -48,9 +52,13 @@ public final class Routing {
         ObjectNode id = Ids.messageId(m);
         Optional<String> station = stationOf(m.device());
         if (station.isEmpty()) return reject(r, Disposition.Part.MESSAGE, id, Disposition.Reason.UNKNOWN_DEVICE, null);
-        if (Events.eventTime(r) == null) return reject(r, Disposition.Part.MESSAGE, id, Disposition.Reason.NO_SOURCE_TIMESTAMP, null);
         JsonNode def = definitions.path(m.device()).path("sha256");
-        if (!def.isTextual() || !def.textValue().equals(m.definitionSha256())) return reject(r, Disposition.Part.MESSAGE, id, Disposition.Reason.DEFINITION_MISMATCH, null);
+        boolean defined = def.isTextual() && def.textValue().equals(m.definitionSha256());
+        if (Events.eventTime(r) == null) {
+            Rejected x = reject(r, Disposition.Part.MESSAGE, id, Disposition.Reason.NO_SOURCE_TIMESTAMP, null);
+            return m.number() == null || !defined ? x : new Rejected(x.record(), x.part(), x.body(), station.get());
+        }
+        if (!defined) return reject(r, Disposition.Part.MESSAGE, id, Disposition.Reason.DEFINITION_MISMATCH, null);
         return new Routed(station.get(), r);
     }
 

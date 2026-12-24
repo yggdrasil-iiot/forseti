@@ -69,6 +69,12 @@ public final class Records {
             safe(g, "publishTs", m.publishTs());
             safe(g, "bridgeReceivedAt", m.bridgeReceivedAt());
             g.writeStringField("definitionSha256", m.definitionSha256());
+            // Q-wire v2: written only for a numbered message, so the record of a v1 message keeps its bytes.
+            if (m.sample() != null) {
+                g.writeStringField("sampleStream", m.sample().stream());
+                safe(g, "sampleSeq", m.sample().seq());
+                if (m.sample().historical()) g.writeBooleanField("isHistorical", true);
+            }
             g.writeArrayFieldStart("members");
             for (Emitted.Member x : m.members()) {
                 g.writeStartObject();

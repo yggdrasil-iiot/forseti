@@ -566,7 +566,7 @@ class Stage1OccupancyJoinTest {
         assertEquals(a.outputText(), c.outputText());
         assertArrayEquals(Canonical.bytes(a.state.toJson()), Canonical.bytes(b.state.toJson()));
         assertArrayEquals(Canonical.bytes(a.state.toJson()), Canonical.bytes(c.state.toJson()));
-        assertEquals(1, a.state.toJson().get("stateVersion").intValue());
+        assertEquals(Stage1State.VERSION, a.state.toJson().get("stateVersion").intValue());
         assertTrue(a.outputs.stream().anyMatch(o -> o instanceof Row));
         assertEquals(8, a.progress().size(), "a business and a ledger progress per cut");
     }

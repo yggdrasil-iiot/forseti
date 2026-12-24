@@ -515,11 +515,11 @@ class ReferenceEngineTest {
         assertEquals("UNIT0000000000001", last.get("unitId").asText());
         assertEquals(S1, last.get("readPoint").asText());
         assertTrue(last.get("visitSeq").isNull());
-        assertEquals(T, last.get("interval").get("enter").longValue());
+        assertEquals(T + 1000, last.get("interval").get("enter").longValue());   // the scan before it shows the station without the visit (P4)
         assertEquals(T + 60_000, last.get("interval").get("leave").longValue());
         assertEquals(0, last.get("insufficiencyReasons").size());
         JsonNode torque = member(last, "nutrunner1-torque");
-        assertEquals(60, torque.get("observedPeriods").longValue());
+        assertEquals(59, torque.get("observedPeriods").longValue());
         assertEquals(0, torque.get("missingPeriods").longValue());
         // crossCheck occupancy: the smoke occupant is the same unit, so no sample carries identity-mismatch; occupancy has its dispositions
         for (JsonNode n : lines(out, SAMPLES, 0)) if (!isProgress(n)) assertNotEquals("identity-mismatch", n.path("value").path("body").path("reason").asText());

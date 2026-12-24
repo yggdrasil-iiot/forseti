@@ -22,7 +22,10 @@ public final class RunRecord {
     private String outcome = "running";
     private String failure;
 
+    private long connectionsLost;
+
     void frame() { frames++; }
+    void connectionLost() { connectionsLost++; }
     void written(Records.Out r) {
         written.merge(r.topic(), 1L, Long::sum);
         String reason = r.headers().get(Records.H_REASON);
@@ -49,6 +52,7 @@ public final class RunRecord {
         for (Stage x : stages) s.add(x.record());
         m.put("stages", s);
         m.put("frames", frames);
+        if (connectionsLost > 0) m.put("connectionsLost", connectionsLost);   // only a --reconnect run survives one
         m.put("written", written);
         m.put("deadLetters", deadLetters);
         m.put("routing", routed);

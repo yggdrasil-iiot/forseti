@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** The bounded hand-over from the MQTT callback thread to the one thread that drives the {@link Pipeline}. A frame that finds the
  *  queue still full after {@code offerTimeoutMs} fails the run instead of being dropped, and so does any failure the MQTT side reports
- *  (a lost connection: a reconnect would hide the frames lost meanwhile). */
+ *  (a lost connection without {@code --reconnect}; with it the loss is queued as a frame of its own, {@link Frame#connectionLost}). */
 public final class FrameQueue {
     private final BlockingQueue<Frame> queue;
     private final long offerTimeoutMs;

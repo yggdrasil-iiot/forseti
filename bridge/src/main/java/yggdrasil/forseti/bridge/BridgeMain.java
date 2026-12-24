@@ -21,8 +21,12 @@ import java.util.concurrent.TimeUnit;
  * forseti-bridge --mqtt tcp://host:1883 --kafka host:9092 [--client-id id] [--pins pins.json] [--routing routing.json]
  *   [--messages-topic ot.messages] [--sessions-topic ot.sessions] [--dead-letter-topic ot.dead-letter]
  *   [--hold-ms N [--hold-start-ms M]] [--source-offset-ms N] [--hold-death edge] [--raw-log frames.jsonl] [--run-record run.json]
- *   [--queue 10000] [--buffer-bytes 33554432] [--stop-file stop]
+ *   [--queue 10000] [--buffer-bytes 33554432] [--stop-file stop] [--reconnect true]
  * </pre>
+ * Without {@code --reconnect true} a lost MQTT connection fails the run. With it the bridge writes a {@code session-down} for every open
+ * session, connects again until it succeeds (also at the start) and treats the data of each edge as birthless until its next NBIRTH; a
+ * Kafka failure still fails the run. It never asks an edge for a rebirth. An edge whose own
+ * connection stayed up is therefore born again only when Muninn runs with {@code --confirm} (its {@code store-confirmation.md}).
  * Once subscribed it prints {@code [BRIDGE] subscribed <filter> on <broker>}, and then {@code [BRIDGE] session <kind> <edge> <device>}
  * for every session event it writes; a runner starts the publishers only after that line, so
  * no birth precedes the subscription. {@code --stop-file} is the stop signal of a runner that cannot deliver SIGTERM to a JVM (on
@@ -45,9 +49,11 @@ public final class BridgeMain {
         }
         for (String k : a.keySet())
             if (!List.of("mqtt", "kafka", "client-id", "pins", "routing", "messages-topic", "sessions-topic", "dead-letter-topic", "hold-ms", "hold-start-ms",
-                "source-offset-ms", "hold-death", "raw-log", "run-record", "queue", "buffer-bytes", "stop-file").contains(k)) usage("unknown option --" + k);
+                "source-offset-ms", "hold-death", "raw-log", "run-record", "queue", "buffer-bytes", "stop-file", "reconnect").contains(k)) usage("unknown option --" + k);
         if (!a.containsKey("mqtt") || !a.containsKey("kafka")) usage("--mqtt and --kafka are required");
         if (a.containsKey("hold-start-ms") && !a.containsKey("hold-ms")) usage("--hold-start-ms needs --hold-ms");
+        if (a.containsKey("reconnect") && !List.of("true", "false").contains(a.get("reconnect"))) usage("--reconnect takes true or false");
+        boolean reconnect = Boolean.parseBoolean(a.get("reconnect"));
         String clientId = a.getOrDefault("client-id", "forseti-bridge");
         Records.Topics topics = new Records.Topics(a.getOrDefault("messages-topic", Records.Topics.DEFAULT.messages()),
             a.getOrDefault("sessions-topic", Records.Topics.DEFAULT.sessions()), a.getOrDefault("dead-letter-topic", Records.Topics.DEFAULT.deadLetter()));
@@ -79,9 +85,10 @@ public final class BridgeMain {
         try (KafkaSink sink = KafkaSink.connect(a.get("kafka"), clientId, Long.parseLong(a.getOrDefault("buffer-bytes", "33554432")));
              RawFrameLog log = a.containsKey("raw-log") ? new RawFrameLog(Path.of(a.get("raw-log"))) : null) {
             Pipeline pipeline = new Pipeline(core, inputs, stages, sink, topics, run, log, BridgeMain::printSession);
-            try (MqttSource source = new MqttSource(a.get("mqtt"), clientId, queue, System::currentTimeMillis)) {
+            try (MqttSource source = new MqttSource(a.get("mqtt"), clientId, queue, System::currentTimeMillis, reconnect, () -> {
                 System.out.println("[BRIDGE] subscribed " + MqttSource.FILTER + " on " + a.get("mqtt"));
                 System.out.flush();
+            })) {
                 while (true) {
                     synchronized (stop) { if (stop[0]) break; }
                     if (stopRequested(stopFile)) break;

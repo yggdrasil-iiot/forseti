@@ -537,6 +537,7 @@ from .driver import NS, PlcDriver, plc_ruleset  # noqa: E402
 
 
 def plc_visit(d, lo=T, hi=T + 60_000, unit=U1, visit="V1", end=True):
+    d.plc_scan(lo - 1000, unit, "V0", False, running=False)   # the scan that witnesses the start (P4)
     d.plc_scans(lo, hi, unit, visit)
     if end:
         d.plc_scan(hi, unit, visit, False, running=False, torque=0.0)
@@ -645,6 +646,7 @@ def test_the_same_visit_id_with_another_unit_is_a_conflict():
 
 def test_running_false_never_ends_a_visit():
     d = PlcDriver()
+    d.plc_scan(T - 1000, U1, "V0", False, running=False)
     d.plc_scans(T, T + 60_000, U1, "V1", running=False)
     d.cut(T + 60_000)                   # J of the open visit = [enter, W1)
     w = d.plc_work("V1")
