@@ -20,6 +20,7 @@ import java.util.stream.Stream;
 import yggdrasil.forseti.cli.generation.GenerationCli;
 import yggdrasil.forseti.cli.harness.Controls;
 import yggdrasil.forseti.cli.harness.CutLog;
+import yggdrasil.forseti.cli.harness.Lineage;
 import yggdrasil.forseti.cli.harness.ReferenceEngine;
 import yggdrasil.forseti.cli.harness.RunRecord;
 import yggdrasil.forseti.cli.recording.Recording;
@@ -27,6 +28,7 @@ import yggdrasil.forseti.cli.recording.RoutingManifest;
 import yggdrasil.forseti.cli.recording.W1Form;
 import yggdrasil.forseti.cli.replay.CompletionReader;
 import yggdrasil.forseti.cli.replay.EngineContract;
+import yggdrasil.forseti.cli.replay.OffsetMap;
 import yggdrasil.forseti.cli.replay.ReplayEngine;
 import yggdrasil.forseti.cli.replay.ReplayTopics;
 import yggdrasil.forseti.cli.replay.Restarts;
@@ -180,9 +182,28 @@ final class FlinkRun {
     return null;
   }
 
-  /** One fresh run on {@code gen}: the whole run of {@link #run}, with the restart injection of {@code restart} when it is one. */
+  /** The OpenLineage events of a run and of its abandoned attempts, in the run's work directory (beside {@code run/}): each attempt is a
+   *  run of its own, {@code START} then {@code COMPLETE} or {@code FAIL}. */
+  static final String LINEAGE = "lineage.jsonl";
+
+  /** One fresh run on {@code gen}: the whole run of {@link #run}, with the restart injection of {@code restart} when it is one. It
+   *  reports its OpenLineage events to {@link #LINEAGE}. */
   static ReplayEngine.Run attempt(String bootstrap, Path root, ReplayEngine.Request req, ReplayEngine.Registered gen, FlinkCluster.Memory stage1Memory,
                                   FlinkCluster.Memory stage2Memory, Restarts.Restart restart, int attemptNo, ArrayNode attempts) throws Exception {
+    String prefix = labelPrefix(req.label()) + UUID.randomUUID().toString().substring(0, 8) + ".";
+    if (attemptNo == 1) Files.deleteIfExists(req.work().resolve(LINEAGE));   // of an earlier gate run in the same directory
+    Lineage lineage = Lineage.onKafka(req.work().resolve(LINEAGE), bootstrap, prefix, Clock.systemUTC());
+    try {
+      return execute(bootstrap, root, req, gen, stage1Memory, stage2Memory, restart, attemptNo, attempts, prefix, lineage);
+    } catch (Exception | Error e) {
+      try { lineage.fail(e); } catch (RuntimeException | Error x) { e.addSuppressed(x); }
+      throw e;
+    }
+  }
+
+  private static ReplayEngine.Run execute(String bootstrap, Path root, ReplayEngine.Request req, ReplayEngine.Registered gen, FlinkCluster.Memory stage1Memory,
+                                          FlinkCluster.Memory stage2Memory, Restarts.Restart restart, int attemptNo, ArrayNode attempts, String prefix,
+                                          Lineage lineage) throws Exception {
     long t0 = System.nanoTime();
     Path work = req.work(), out = work.resolve("run"), flink = work.resolve("flink");
     for (Path p : List.of(out, flink)) delete(p);
@@ -194,7 +215,6 @@ final class FlinkRun {
 
     // (1) the run's own input and output topics; forseti.generations and forseti.recovery-control are its control store's (spec 577: the
     // generation was registered there by the gate, before any run started)
-    String prefix = labelPrefix(req.label()) + UUID.randomUUID().toString().substring(0, 8) + ".";
     List<ReplayTopics.Spec> plan = new ArrayList<>(), create = new ArrayList<>();
     for (ReplayTopics.Spec s : ReplayTopics.plan(prefix)) {
       String shared = s.base().equals(ReplayTopics.GENERATIONS) ? cs.generationsTopic() : s.base().equals(ReplayTopics.RECOVERY_CONTROL) ? cs.recoveryControlTopic() : null;
@@ -240,6 +260,7 @@ final class FlinkRun {
       String runId = UUID.randomUUID().toString(), artifact = JobSettings.engineArtifact();
       Pins pins = EngineContract.pins(rules, rec.manifest().path("definitions"),
           new Pins.Job(JobSettings.ENGINE, JobSettings.ENGINE_VERSION, artifact, runId, "payload", TextNode.valueOf("off"), routing.routingDigest()));
+      lineage.start(g, rowSha, entry.scope(), pins, written);
 
       // (4) both jobs, each in its own application-mode cluster; the first batch only once both are RUNNING
       Path jobEvidence = flink.resolve("evidence");
@@ -449,8 +470,18 @@ final class FlinkRun {
           Json.putSafe(x, "runningAfterLaunchMs", e.getValue().path("record").path("runningAfterLaunchMs").asLong(-1));
         });
       }
+      lineage.complete(out, manifestSha, brokerRanges(consumed, writer.offsets()));
       return new ReplayEngine.Run(out, gen, declaration, controlEnd, ev, summary, new Handle(bootstrap, plan, names, g.generation(), req.recording(), writer.offsets()));
     }
+  }
+
+  /** The recording offsets a run judged as offsets of its own topics: from the first to the last business record, so the barriers and
+   *  transaction markers between them are inside the range. */
+  static Map<String, Map<Integer, CutLog.Range>> brokerRanges(Map<String, Map<Integer, CutLog.Range>> recording, OffsetMap offsets) {
+    Map<String, Map<Integer, CutLog.Range>> m = new TreeMap<>();
+    recording.forEach((topic, ps) -> ps.forEach((p, r) -> m.computeIfAbsent(topic, x -> new TreeMap<>()).put(p,
+        r.from() == r.to() ? new CutLog.Range(0, 0) : new CutLog.Range(offsets.broker(topic, p, r.from()), offsets.broker(topic, p, r.to() - 1) + 1))));
+    return m;
   }
 
   /** The failure of a run whose job stopped on its own ({@link FlinkCluster.Exited}): its committed output dumped into {@code out}

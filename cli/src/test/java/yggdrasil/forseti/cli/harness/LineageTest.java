@@ -77,7 +77,18 @@ class LineageTest {
         JsonNode work = outs.get("forseti://" + record.get("scope").asText() + " " + ReferenceEngineTest.WR);
         assertEquals(record.get("runId"), work.at("/facets/version/datasetVersion"));
         assertEquals(Canonical.digestOf(Files.readAllBytes(out.resolve("journals/" + ReferenceEngineTest.WR + "/0.jsonl"))), work.at("/outputFacets/forseti_journal/files").get("0.jsonl").asText());
-        try (var s = Files.list(out.resolve("journals"))) { assertEquals(s.count(), outs.size()); }
+        Set<String> written = new TreeSet<>();
+        try (var s = Files.list(out.resolve("journals"))) { s.forEach(p -> written.add(p.getFileName().toString())); }
+        if (Files.isDirectory(out.resolve("quarantine"))) written.add("forseti.quarantine");
+        Set<String> named = new TreeSet<>();
+        for (JsonNode d : end.get("outputs")) {
+            JsonNode contract = d.at("/outputFacets/forseti_contract");
+            named.add(d.get("name").asText());
+            assertEquals(d.get("name"), contract.get("topic"));
+            assertEquals("forseti-journals 1.0.0", contract.get("id").asText() + " " + contract.get("version").asText());
+            assertEquals(Canonical.digestOf(Files.readAllBytes(Path.of("..", "schemas", JournalContract.FILE))), contract.get("sha256").asText());
+        }
+        assertEquals(written, named);
     }
 
     @Test void aRunThatBreaksReportsFail() throws IOException {

@@ -12,6 +12,8 @@ import java.util.*;
 import java.util.stream.Stream;
 import yggdrasil.forseti.cli.gate.LiveReplay;
 import yggdrasil.forseti.cli.gate.ReplayGate;
+import yggdrasil.forseti.cli.harness.JournalContract;
+import yggdrasil.forseti.cli.harness.Lineage;
 import yggdrasil.forseti.cli.replay.ReplayTopics;
 import yggdrasil.forseti.core.Json;
 import yggdrasil.forseti.core.stage1.Stage1;
@@ -90,6 +92,50 @@ public final class FlinkGate {
       }
     }
     if (sources == 0) bad.add("no job source recorded");
+    return bad;
+  }
+
+  /** The OpenLineage events of the run in {@code run} ({@link FlinkRun#LINEAGE} beside it) and its data contract: {@code START} and
+   *  {@code COMPLETE} of the run's own ID, {@code START} and {@code FAIL} of every other attempt; {@code COMPLETE} names every output topic
+   *  with the digests of the dumped files and the built-in contract, and every dumped record keeps that contract. Returns the problems. */
+  static List<String> lineage(Path run) throws IOException {
+    Path file = run.resolveSibling(FlinkRun.LINEAGE);
+    if (!Files.isRegularFile(file)) return List.of("no " + FlinkRun.LINEAGE);
+    List<String> bad = new ArrayList<>();
+    String runId = Json.read(run.resolve("run.json")).path("runId").asText();
+    Map<String, List<String>> types = new LinkedHashMap<>();
+    JsonNode complete = null;
+    for (String line : Files.readAllLines(file)) {
+      JsonNode e = Json.read(line.getBytes(StandardCharsets.UTF_8));
+      String id = e.at("/run/runId").asText(), type = e.path("eventType").asText();
+      types.computeIfAbsent(id, x -> new ArrayList<>()).add(type);
+      if (id.equals(runId) && type.equals("COMPLETE")) complete = e;
+    }
+    types.forEach((id, t) -> {
+      List<String> want = List.of("START", id.equals(runId) ? "COMPLETE" : "FAIL");
+      if (!t.equals(want)) bad.add("run " + id + ": events " + t + ", expected " + want);
+    });
+    if (complete == null) { bad.add("no COMPLETE of run " + runId); return bad; }
+    JournalContract c = JournalContract.builtIn();
+    Set<String> named = new TreeSet<>();
+    for (JsonNode d : complete.path("outputs")) {
+      JsonNode k = d.at("/outputFacets/forseti_contract");
+      String topic = k.path("topic").asText();
+      named.add(topic);
+      if (!d.path("name").asText().endsWith("." + topic) || !d.path("namespace").asText().startsWith("kafka://"))
+        bad.add(topic + ": the output is " + d.path("namespace") + " " + d.path("name"));
+      if (!c.id().equals(k.path("id").asText()) || !c.version().equals(k.path("version").asText()) || !c.sha256().equals(k.path("sha256").asText()))
+        bad.add(topic + ": the contract is " + k);
+      Path dir = topic.equals(ReplayTopics.QUARANTINE) ? run.resolve("quarantine") : run.resolve("journals").resolve(topic);
+      Map<String, String> files = new TreeMap<>(), said = new TreeMap<>();
+      if (Files.isDirectory(dir)) try (Stream<Path> s = Files.list(dir)) {
+        for (Path f : s.toList()) files.put(f.getFileName().toString(), Lineage.sha256(f));
+      }
+      d.at("/outputFacets/forseti_journal/files").fields().forEachRemaining(f -> said.put(f.getKey(), f.getValue().asText()));
+      if (!files.equals(said)) bad.add(topic + ": the event names the files " + said + ", the dump has " + files);
+    }
+    if (!named.equals(new TreeSet<>(ReplayTopics.OUTPUTS))) bad.add("the outputs are " + named);
+    bad.addAll(c.problems(run, 5));
     return bad;
   }
 

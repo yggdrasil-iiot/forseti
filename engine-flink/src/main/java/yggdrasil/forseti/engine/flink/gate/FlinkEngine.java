@@ -36,6 +36,8 @@ import yggdrasil.forseti.engine.flink.job.RestoreEvidence;
  *  <li>{@code FL-JOB-SETTINGS} (588-590): the observed job settings are the engine pins: {@code EXACTLY_ONCE} checkpoints every
  *  1000 ms, one at a time, RocksDB with incremental checkpoints, no restart strategy, keyed parallelism 6 and max parallelism 128 as the
  *  operators saw them, transactional {@code EXACTLY_ONCE} sinks;</li>
+ *  <li>{@code FL-LINEAGE} (spec 338): the run's OpenLineage events are {@code START} and {@code COMPLETE}, name every output with the
+ *  digests of its files and of the journals' data contract, and every record keeps that contract ({@link FlinkGate#lineage}).</li>
  *  <li>{@code FL-TIMER-INVARIANT} (reviewer decision 4): the native timers are reconciled with the authoritative deadline index at
  *  every cut close: every distinct deadline of the index has exactly one Flink registration or a held mark, Flink's own timer queue holds
  *  exactly the registered ones, every held mark is at or below the watermark, and every deadline registered before the close and at or
@@ -47,7 +49,7 @@ import yggdrasil.forseti.engine.flink.job.RestoreEvidence;
  *  The engine-independent init and cut evidence are the gate's {@code R-INIT-EVIDENCE} and {@code R-CUT-EVIDENCE}.
  */
 final class FlinkEngine implements ReplayEngine {
-  static final List<String> IDS = List.of("FL-KEYGROUP-MAP", "FL-WATERMARK-PER-RECORD", "FL-ONE-SPLIT", "FL-JOB-SETTINGS", "FL-TIMER-INVARIANT", "FL-RESTORE");
+  static final List<String> IDS = List.of("FL-KEYGROUP-MAP", "FL-WATERMARK-PER-RECORD", "FL-ONE-SPLIT", "FL-JOB-SETTINGS", "FL-TIMER-INVARIANT", "FL-RESTORE", "FL-LINEAGE");
 
   private final Path root;
   private final DockerBroker broker;
@@ -325,6 +327,8 @@ final class FlinkEngine implements ReplayEngine {
         for (int l : made.keySet()) if (seen.getOrDefault(l, 0) != per) rs.add(stage + " launch " + l + ": " + seen.getOrDefault(l, 0) + " " + op + "* initializations, " + per + " expected");
       }
     }
+
+    f.get("FL-LINEAGE").addAll(FlinkGate.lineage(run.out()));
 
     // reviewer decision 4: native registrations and held marks reconciled with the deadline index, with coverage
     List<String> ti = f.get("FL-TIMER-INVARIANT");

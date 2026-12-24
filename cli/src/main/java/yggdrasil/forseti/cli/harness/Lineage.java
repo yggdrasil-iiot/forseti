@@ -4,41 +4,50 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import yggdrasil.forseti.cli.replay.ReplayTopics;
 import yggdrasil.forseti.core.Json;
 import yggdrasil.forseti.core.canon.Canonical;
 import yggdrasil.forseti.core.generation.Generation;
 import yggdrasil.forseti.core.journal.Pins;
 
-/** The OpenLineage events of one run ({@code forseti run --lineage <file>}), one JSON event per appended line: {@code START} once the
- *  run ID and the pins are fixed, then {@code COMPLETE} after {@code run.json}, or {@code FAIL}. A run refused before it has an ID emits
- *  nothing. The event's run ID is the {@code pins.job.runId} every journal row carries, which is how a row leads to its event.
- *  <ul><li>Inputs: the Kafka topics the recording was captured from (the operator names the broker and the topic prefix; a recording does
- *  not know them) with the consumed half-open offset ranges, each governed definition as {@code recipe/<templateRef>} and the mapping
- *  release, both with their version and SHA-256 in the standard version facet.</li>
- *  <li>Outputs: the journals, which this harness writes to files; their namespace is therefore {@code forseti://<scope>} and not Kafka's.
- *  Only {@code COMPLETE} names them, with each file's SHA-256.</li></ul>
+/** The OpenLineage events of one run ({@code forseti run --lineage <file>}, and every run of an engine on Kafka), one JSON event per
+ *  appended line: {@code START} once the run ID and the pins are fixed, then {@code COMPLETE} after {@code run.json}, or {@code FAIL}. A
+ *  run refused before it has an ID emits nothing. The event's run ID is the {@code pins.job.runId} every journal row carries, which is
+ *  how a row leads to its event.
+ *  <ul><li>Inputs: for the core harness the Kafka topics the recording was captured from (the operator names the broker and the topic
+ *  prefix; a recording does not know them), for an engine on Kafka the topics it read; with the consumed half-open offset ranges, each
+ *  governed definition as {@code recipe/<templateRef>} and the mapping release, both with their version and SHA-256 in the standard
+ *  version facet.</li>
+ *  <li>Outputs: the journals. The core harness writes them to files, so their namespace is {@code forseti://<scope>}; an engine on Kafka
+ *  writes topics, which are named as such. Only {@code COMPLETE} names them, with the SHA-256 of each file (an engine's: of the dump of
+ *  the topic) and the data contract they keep ({@link JournalContract}).</li></ul>
  *  Wall-clock times appear here only; {@code run.json} stays free of them. */
-public final class Lineage {
+public class Lineage {
     static final String PRODUCER = "https://github.com/yggdrasil-iiot/forseti";
-    static final String FACETS = "https://raw.githubusercontent.com/yggdrasil-iiot/forseti/main/schemas/lineage-facets-1.0.0.schema.json#/$defs/";
+    static final String FACETS = "https://raw.githubusercontent.com/yggdrasil-iiot/forseti/main/schemas/lineage-facets-1.1.0.schema.json#/$defs/";
     private static final String SPEC = "https://openlineage.io/spec/";
     private static final Pattern KAFKA = Pattern.compile("kafka://[A-Za-z0-9.-]+:[0-9]{1,5}");
 
     private final Path file;
     private final String kafka, prefix;
     private final Clock clock;
+    private final boolean topics;                // the journals are topics of the same broker and prefix
     private String runId, scope;                 // null until start
     private boolean started;                     // START is written
     private ObjectNode job, pinsFacet;
@@ -46,12 +55,17 @@ public final class Lineage {
 
     /** @param kafka the OpenLineage namespace of the input topics, {@code kafka://<host>:<port>}
      *  @param prefix the prefix the captured topics carried, or null */
-    public Lineage(Path file, String kafka, String prefix, Clock clock) {
-        if (!KAFKA.matcher(kafka).matches()) throw new IllegalArgumentException("--lineage-kafka " + kafka + ": kafka://<host>:<port>");
-        this.file = file; this.kafka = kafka; this.prefix = prefix == null ? "" : prefix; this.clock = clock;
+    public Lineage(Path file, String kafka, String prefix, Clock clock) { this(file, kafka, prefix, clock, false); }
+
+    /** The events of an engine run whose inputs and journals are topics of the broker {@code bootstrap}, named {@code prefix + topic}. */
+    public static Lineage onKafka(Path file, String bootstrap, String prefix, Clock clock) { return new Lineage(file, "kafka://" + bootstrap, prefix, clock, true); }
+
+    private Lineage(Path file, String kafka, String prefix, Clock clock, boolean topics) {
+        if (!KAFKA.matcher(kafka).matches()) throw new IllegalArgumentException("lineage broker " + kafka + ": kafka://<host>:<port>");
+        this.file = file; this.kafka = kafka; this.prefix = prefix == null ? "" : prefix; this.clock = clock; this.topics = topics;
     }
 
-    void start(Generation g, String registeredRowSha256, String scope, Pins pins, Map<String, List<Integer>> subscribed) {
+    public void start(Generation g, String registeredRowSha256, String scope, Pins pins, Map<String, List<Integer>> subscribed) {
         this.scope = scope;
         runId = pins.job().runId();
         job = Json.object().put("namespace", "forseti").put("name", pins.job().engine() + "." + scope);
@@ -74,7 +88,9 @@ public final class Lineage {
         started = true;
     }
 
-    void complete(Path out, String recordingManifestSha256, Map<String, Map<Integer, CutLog.Range>> ranges) {
+    /** @param out the run directory: {@code journals/<topic>/} and {@code quarantine/}
+     *  @param ranges per input topic and partition, the offsets of the records the run judged, as offsets of the topics the events name */
+    public void complete(Path out, String recordingManifestSha256, Map<String, Map<Integer, CutLog.Range>> ranges) {
         ObjectNode pins = pinsFacet.deepCopy().put("recordingManifestSha256", recordingManifestSha256);   // on COMPLETE only, also when this fails
         ArrayNode in = inputs.deepCopy();
         for (JsonNode d : in) {
@@ -86,18 +102,29 @@ public final class Lineage {
         }
         ArrayNode outputs = Json.JSON.createArrayNode();
         Path journals = out.resolve("journals");
-        for (String topic : names(journals)) {
-            ObjectNode d = dataset(outputs, "forseti://" + scope, topic), files = Json.object(), journal = facet("Journal");
-            version(d, runId);
-            for (String f : names(journals.resolve(topic))) files.put(f, sha256(journals.resolve(topic).resolve(f)));
-            journal.set("files", files);
-            d.putObject("outputFacets").set("forseti_journal", journal);
+        // an engine's topics exist whether or not a record was written to them; the dump makes no file of an empty partition
+        if (topics) for (String topic : ReplayTopics.OUTPUTS) output(outputs, topic, topic.equals(ReplayTopics.QUARANTINE) ? out.resolve("quarantine") : journals.resolve(topic));
+        else {
+            for (String topic : names(journals)) output(outputs, topic, journals.resolve(topic));
+            if (Files.isDirectory(out.resolve("quarantine"))) output(outputs, ReplayTopics.QUARANTINE, out.resolve("quarantine"));
         }
         emit("COMPLETE", pins, in, outputs, null);
     }
 
+    private void output(ArrayNode outputs, String topic, Path dir) {
+        ObjectNode d = topics ? dataset(outputs, kafka, prefix + topic) : dataset(outputs, "forseti://" + scope, topic);
+        version(d, runId);
+        ObjectNode files = Json.object(), journal = facet("Journal"), facets = d.putObject("outputFacets");
+        if (Files.isDirectory(dir)) for (String f : names(dir)) files.put(f, sha256(dir.resolve(f)));
+        journal.set("files", files);
+        facets.set("forseti_journal", journal);
+        JournalContract c = JournalContract.builtIn();
+        if (!c.describes(topic)) throw new IllegalStateException("the contract " + c.id() + " " + c.version() + " does not describe " + topic);
+        facets.set("forseti_contract", facet("Contract").put("id", c.id()).put("version", c.version()).put("sha256", c.sha256()).put("topic", topic));
+    }
+
     /** Closes a run whose START is written as failed; nothing for any other. */
-    void fail(Throwable cause) {
+    public void fail(Throwable cause) {
         if (!started) return;
         ObjectNode error = Json.object().put("_producer", PRODUCER).put("_schemaURL", SPEC + "facets/1-0-1/ErrorMessageRunFacet.json#/$defs/ErrorMessageRunFacet")
             .put("message", String.valueOf(cause)).put("programmingLanguage", "java");
@@ -139,7 +166,14 @@ public final class Lineage {
         return l;
     }
 
-    private static String sha256(Path f) {
-        try { return Canonical.digestOf(Files.readAllBytes(f)); } catch (IOException e) { throw new UncheckedIOException(e); }
+    /** SHA-256 of a file's bytes, read as a stream: a journal of a long recording is larger than an array can be. */
+    public static String sha256(Path f) {
+        try (InputStream in = Files.newInputStream(f)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[1 << 16];
+            for (int n; (n = in.read(buffer)) > 0;) md.update(buffer, 0, n);
+            return HexFormat.of().formatHex(md.digest());
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+        catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 }

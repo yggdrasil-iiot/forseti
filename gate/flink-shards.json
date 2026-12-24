@@ -323,6 +323,7 @@
     "R-RECOVERED-EPOCH",
     "R-BARRIER-REFS",
     "C-3-RESTART-SKIPS",
-    "FL-RESTORE"
+    "FL-RESTORE",
+    "FL-LINEAGE"
   ]
 }

@@ -97,7 +97,7 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
   15. `core`: `forseti generation new` on `<out>/state`, then `forseti run --engine core`.
   16. `lineage`: step 15 runs the core with `--lineage <out>/lineage.jsonl`; this step runs `python -I scripts/check-lineage.py`. It
       follows every work record back to the run, the definition files, the mapping release, the signed head, and the whole captured
-      partitions, and fails on a broken link.
+      partitions, checks the data contract named on each output, and fails on a broken link.
   17. `oracle`: `python -I -m forseti_oracle.cli all ... --check-journals <out>/core`.
   18. `compare`: `forseti recordings compare <recording> --out <out>/compare`, the core gate's per-cut comparison on this one
       recording: a fresh generation on the fixture clock, the reference harness, the oracle with `--stream` beside the gate's journal
