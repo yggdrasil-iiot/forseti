@@ -330,6 +330,11 @@
       "id": "FL-RESTORE",
       "pr": 6,
       "description": "Flink, over every execution of every shard: plan D7, D8 (reviewer decision 1 of PR 5): every launch the harness made of each job, as its cluster record lists it before the launch starts, against the engine's own restore evidence of that incarnation: every stations subtask of both stages and the stage-1 reject collector initialized in it, restored from exactly the checkpoint the harness restored (nothing at launch 0), and no initialization of a launch the harness never made"
+    },
+    {
+      "id": "FL-LINEAGE",
+      "pr": 6,
+      "description": "Flink, over every execution of every shard: spec 338: the run's OpenLineage events are START and COMPLETE under the run ID of its rows (START and FAIL for every abandoned attempt); COMPLETE names every output topic with the SHA-256 of its dumped files and of the ODCS contract schemas/forseti-journals-1.0.0.odcs.json, and every dumped record keeps that contract"
     }
   ]
 }

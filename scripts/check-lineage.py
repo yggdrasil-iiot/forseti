@@ -4,7 +4,8 @@
 Follows the lineage of one core run from its verdicts back to what they were made of, reading files only: every work record names the
 run of the events; the definitions, the mapping release, the head and its attestation the events name are the bytes in the registry, and
 the head and the attested statement name that release; the offset ranges are the whole captured partitions, whose bytes are those of the
-manifest; the journals are the files the run wrote. It does not verify the signature: forseti run did before START. Exit 0 when every link holds, 1 with each broken
+manifest; the journals are the files the run wrote, under the data contract in schemas/ (forseti gate --engine flink and the unit tests
+check the rows against it). It does not verify the signature: forseti run did before START. Exit 0 when every link holds, 1 with each broken
 link printed. --trace prints the path of one unit's verdicts. Needs jsonschema (an oracle dependency)."""
 import argparse
 import base64
@@ -16,7 +17,8 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "lineage-facets-1.0.0.schema.json"
+SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "lineage-facets-1.1.0.schema.json"
+CONTRACT = SCHEMA.with_name("forseti-journals-1.0.0.odcs.json")
 
 
 def sha(path):
@@ -135,11 +137,19 @@ def main():
 
     # run -> journals
     written = {d.name: {f.name: sha(f) for f in d.iterdir()} for d in (a.run / "journals").iterdir()}
+    if (a.run / "quarantine").is_dir():
+        written["forseti.quarantine"] = {f.name: sha(f) for f in (a.run / "quarantine").iterdir()}
+    contract = load(CONTRACT)
+    described = {t for s in contract["schema"] for c in s["customProperties"] if c["property"] == "topics" for t in c["value"]}
     named = {}
     for d in end["outputs"]:
         facet(d["outputFacets"]["forseti_journal"], "Journal", d["name"])
         check((d["namespace"], d["facets"]["version"]["datasetVersion"]) == (f"forseti://{record['scope']}", run_id), f"{d['name']}: not an output of this run")
         named[d["name"]] = d["outputFacets"]["forseti_journal"]["files"]
+        c = d["outputFacets"]["forseti_contract"]
+        facet(c, "Contract", d["name"])
+        check((c["id"], c["version"], c["sha256"], c["topic"]) == (contract["id"], contract["version"], sha(CONTRACT), d["name"]) and c["topic"] in described,
+              f"{d['name']}: the data contract is not {CONTRACT.name}")
     check(named == written, "the outputs are not the journals the run wrote")
     check(start["outputs"] == [], "START names outputs")
 
