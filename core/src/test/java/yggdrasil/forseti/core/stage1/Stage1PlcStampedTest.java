@@ -27,8 +27,10 @@ class Stage1PlcStampedTest {
     static final String NS = "urn:line2:visits", U1 = "UNIT0000000000001", U2 = "UNIT0000000000002";
     static final long L = 720_000, H = 86_400_000;
 
-    static Driver plc() { return new Driver(Fixtures.plc(), S1); }
-    static Driver plcNoCheck() { return new Driver(Fixtures.plcNoCheck(), S1); }
+    static Driver plc() { return empty(new Driver(Fixtures.plc(), S1)); }
+    static Driver plcNoCheck() { return empty(new Driver(Fixtures.plcNoCheck(), S1)); }
+    /** The scan before T, with no unit present: it witnesses a visit that starts at T (P4). */
+    static Driver empty(Driver d) { new Stage1PlcStampedTest().scans(d, T - 1000, T, "V0", U1, false); return d; }
 
     static ObjectNode ref(String visitId) {
         return Json.object().put("mode", "plc-stamped").put("namespace", NS).put("station", S1).put("visitId", visitId);

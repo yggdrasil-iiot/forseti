@@ -63,7 +63,7 @@
     {
       "unit": "UNIT0000000000001",
       "station": "site-019:line2:station1",
-      "enter": 600000,
+      "enter": 601000,
       "leave": 660000,
       "tools": [
         "nutrunner1"
@@ -93,7 +93,7 @@
       "visitId": "V1",
       "unit": "UNIT0000000000001",
       "present": {
-        "from": 600000,
+        "from": 601000,
         "to": 660000
       }
     }

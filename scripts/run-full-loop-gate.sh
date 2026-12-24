@@ -372,8 +372,13 @@ java -jar "$FORSETI" generation new --state "$OUT/state" --mappings "$REGISTRY/m
   || { cat "$OUT/generation.json" "$OUT/logs/generation.log" >&2; fail "generation new"; }
 GENERATION="$(json "$OUT/generation.json" 'd["generation"]')"
 java -Xmx2g -jar "$FORSETI" run --engine core --recording "$REC" --registry "$REGISTRY" --state "$OUT/state" --generation "$GENERATION" --out "$OUT/core" \
-  > "$OUT/core-run.json" 2> "$OUT/logs/core.log" || { cat "$OUT/core-run.json" "$OUT/logs/core.log" >&2; fail "forseti run --engine core"; }
+  --lineage "$OUT/lineage.jsonl" --lineage-kafka "kafka://$KAFKA" --lineage-topic-prefix "$PREFIX" > "$OUT/core-run.json" 2> "$OUT/logs/core.log" || { cat "$OUT/core-run.json" "$OUT/logs/core.log" >&2; fail "forseti run --engine core"; }
 cat "$OUT/core-run.json"
+
+step lineage
+"$PYTHON" -I scripts/check-lineage.py "$OUT/lineage.jsonl" --run "$OUT/core" --recording "$REC" --registry "$REGISTRY" --definitions "$DEFINITIONS" \
+  > "$OUT/logs/lineage.log" 2>&1 || { tail -20 "$OUT/logs/lineage.log" >&2; fail "check-lineage: a verdict does not lead back to its definitions, rules and data"; }
+tail -1 "$OUT/logs/lineage.log"
 
 step oracle
 SUBSCRIBE=()

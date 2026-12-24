@@ -28,8 +28,11 @@ public final class RawFrameLog implements AutoCloseable {
         try (JsonGenerator g = JSON.getFactory().createGenerator(b)) {
             g.writeStartObject();
             g.writeNumberField("receivedAt", f.receivedAt());
-            g.writeStringField("topic", f.topic());
-            g.writeBinaryField("payload", f.payload());
+            if (f.isConnectionLost()) g.writeStringField("event", "connection-lost");
+            else {
+                g.writeStringField("topic", f.topic());
+                g.writeBinaryField("payload", f.payload());
+            }
             g.writeEndObject();
         } catch (IOException e) { throw new UncheckedIOException(e); }
         try { out.write(b.toByteArray()); out.write('\n'); } catch (IOException e) { throw new UncheckedIOException(e); }

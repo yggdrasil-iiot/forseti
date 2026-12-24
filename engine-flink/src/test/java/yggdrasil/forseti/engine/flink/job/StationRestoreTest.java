@@ -135,7 +135,9 @@ class StationRestoreTest {
               Long ts = Events.eventTime(read.record());
               if (ts != null) maxTs.merge(p, ts, Math::max);
             }
-            if (rt.router.route(read) instanceof Routing.Routed x && mine.contains(x.station())) feed.add(new Feed(t.equals(InputParser.MESSAGES) ? 1 : 2, m.to(x.station()), null));
+            Routing.Outcome routed = rt.router.route(read);
+            String to = routed instanceof Routing.Routed x ? x.station() : ((Routing.Rejected) routed).numberStation();
+            if (to != null && mine.contains(to)) feed.add(new Feed(t.equals(InputParser.MESSAGES) ? 1 : 2, m.to(to), null));
             if (t.equals(InputParser.MESSAGES) && maxTs.size() == s1.subscribed(t).size()) {
               long w = Collections.min(maxTs.values()) - oo - 1;
               if (w > lastW) { feed.add(new Feed(1, null, w)); lastW = w; }

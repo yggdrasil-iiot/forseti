@@ -25,14 +25,16 @@ import yggdrasil.forseti.core.segment.TrackedMap;
  *      admitted messages, for a later quarantine), {@code sessions} by session event identity;</li>
  *  <li>{@code snapshots} (plc-stamped, rule sheet P1): one summary per admitted message of an identified equipment, by message
  *      identity; the lifecycle (P2) is derived from it;</li>
+ *  <li>{@code numbers} (S12): the sample numbers delivered per device, empty while the wire is Q-wire v1;</li>
  *  <li>{@code quarantined}: origins already written to the quarantine;</li>
  *  <li>{@code deadlines}, the three revision chains (work records, samples, dispositions), {@code lastW1}, {@code admissionW},
  *      {@code progressCount} and the init evidence of the next first progress.</li></ul> */
 public final class Stage1State {
-    public static final int VERSION = 1;
+    /** 2: sample numbers (S12) and the kept start witnesses (P4). A state of version 1 lacks both, so it is refused, not reinterpreted. */
+    public static final int VERSION = 2;
     /** Segment kinds (see "Segments" below). */
     static final String HEAD = Segments.HEAD, DELIVERIES = "deliveries", ADMISSION = "admission", SESSIONS = "sessions", DEADLINES = "deadlines", EXPIRED = "expired", SAMPLES = "samples", MEASUREMENTS = "measurements", MESSAGES = "messages",
-        SNAPSHOTS = "snapshots", QUARANTINED = "quarantined", REV_WORK_RECORDS = "rev.work-records", REV_SAMPLES = "rev.samples",
+        SNAPSHOTS = "snapshots", NUMBERS = "numbers", QUARANTINED = "quarantined", REV_WORK_RECORDS = "rev.work-records", REV_SAMPLES = "rev.samples",
         REV_DISPOSITIONS = "rev.dispositions";
 
     final long generation;
@@ -51,6 +53,8 @@ public final class Stage1State {
     final TrackedMap<String> messages = TrackedMap.bucketed((k, x) -> MESSAGES + "/" + Segments.originKeyBucket(k), dirty);
     final TrackedMap<Session> sessions = TrackedMap.bucketed((k, x) -> SESSIONS + "/" + Segments.hashBucket(k), dirty);
     final Snapshots snapshots = new Snapshots(TrackedMap.bucketed((k, x) -> SNAPSHOTS + "/" + Segments.token(x.device()) + "/" + bucket(x.sourceTs(), x.origin()), dirty));
+    final SampleNumbers numbers = new SampleNumbers(TrackedMap.bucketed((k, x) -> NUMBERS + "/" + Segments.token(x.device) + "/" + Segments.timeBucket(x.at), dirty),
+        () -> Sessions.view(this, null).definitionChanged());
     /** The occupancy visits as they stood at the last committed progress, by {@code source NUL arrivalEventId}: S3 admission and the
      *  {@code late-after-settlement} test (S4) judge an occupancy input against them, not against the visit as earlier inputs of the
      *  same cut changed it. Set at every cut close. */
@@ -164,10 +168,13 @@ public final class Stage1State {
         final Inputs.Origin origin;
         final String payloadDigest, digestRule;
         final boolean replay;
+        /** The sample number of its message, null for Q-wire v1. */
+        Inputs.SampleNumber number;
         boolean idConflict;
         ObjectNode row;
         Sample(ObjectNode sampleId, String device, String metric, String memberKey, Long sourceTs, Long status, JsonNode value, JsonNode active,
-               Inputs.Origin origin, String payloadDigest, String digestRule, boolean replay) {
+               Inputs.Origin origin, String payloadDigest, String digestRule, boolean replay, Inputs.SampleNumber number) {
+            this.number = number;
             this.sampleId = sampleId; this.device = device; this.metric = metric; this.memberKey = memberKey; this.sourceTs = sourceTs; this.status = status;
             this.value = value; this.active = active; this.origin = origin; this.payloadDigest = payloadDigest; this.digestRule = digestRule; this.replay = replay;
         }
@@ -194,9 +201,14 @@ public final class Stage1State {
     /** One message of an identified equipment (rule sheet P1): {@code sourceTs} is the common sourceTs of a coherent message, else its
      *  largest member sourceTs; {@code valid} when coherent with a String {@code UnitId} and {@code VisitId} and a Boolean
      *  {@code VisitPresent} of accepted quality, and only then the three values are set. {@code identitySamples} maps each identity
-     *  member's metric to its sampleId, for the identity-conflict dispositions (P2). */
+     *  member's metric to its sampleId, for the identity-conflict dispositions (P2); {@code number} is the message's sample number or null. */
     record Snapshot(String device, Long sourceTs, boolean coherent, boolean valid, String unitId, String visitId, Boolean present,
-                    Inputs.Origin origin, String payloadDigest, String digestRule, ObjectNode identitySamples) {}
+                    Inputs.Origin origin, String payloadDigest, String digestRule, ObjectNode identitySamples, Inputs.SampleNumber number) {
+        Snapshot(String device, Long sourceTs, boolean coherent, boolean valid, String unitId, String visitId, Boolean present,
+                 Inputs.Origin origin, String payloadDigest, String digestRule, ObjectNode identitySamples) {
+            this(device, sourceTs, coherent, valid, unitId, visitId, present, origin, payloadDigest, digestRule, identitySamples, null);
+        }
+    }
 
     static String originKey(Inputs.Origin o) { return o.topic() + "/" + o.partition() + "/" + o.offset(); }
 
@@ -222,6 +234,8 @@ public final class Stage1State {
         sessions.forEach((k, x) -> ss.set(k, sessionJson(x)));
         ObjectNode sn = n.putObject("snapshots");
         snapshots.forEach((k, x) -> sn.set(k, snapshotJson(x)));
+        ObjectNode nb = n.putObject("numbers");
+        numbers.forEach((k, x) -> nb.set(k, numberJson(x)));
         ArrayNode q = n.putArray("quarantined");
         quarantined.keySet().forEach(q::add);
         n.set("deadlines", deadlines.toJson());
@@ -275,6 +289,23 @@ public final class Stage1State {
         e.set("origin", origin(x.origin));
         e.put("payloadDigest", x.payloadDigest).put("digestRule", x.digestRule).put("replay", x.replay).put("idConflict", x.idConflict);
         e.set("row", x.row == null ? NullNode.getInstance() : x.row);
+        putNumber(e, x.number);
+        return e;
+    }
+    /** The number as {@code number {stream, seq}}; nothing for a v1 message. */
+    private static void putNumber(ObjectNode e, Inputs.SampleNumber n) { if (n != null) Json.putSafe(e.putObject("number").put("stream", n.stream()), "seq", n.seq()); }
+    private static Inputs.SampleNumber getNumber(JsonNode v) {
+        JsonNode n = v.get("number");
+        return n == null ? null : new Inputs.SampleNumber(Json.text(n, "stream"), Json.safeLong(n.get("seq"), "number.seq", Json.NON_NEGATIVE));
+    }
+    private static ObjectNode numberJson(SampleNumbers.Number x) {
+        ObjectNode e = Json.object().put("device", x.device).put("stream", x.stream);
+        Json.putSafe(Json.putSafe(e, "seq", x.seq), "at", x.at);
+        ObjectNode cs = e.putObject("claims");
+        x.claims.forEach((m, c) -> {
+            ObjectNode t = cs.putObject(m).put("session", c.session).put("untimed", c.untimed).putObject("samples");
+            c.samples.forEach((metric, v) -> Json.putSafe(t, metric, v));
+        });
         return e;
     }
     private static ObjectNode measurementJson(Measurement x) {
@@ -305,6 +336,7 @@ public final class Stage1State {
         e.set("origin", origin(x.origin()));
         e.put("payloadDigest", x.payloadDigest()).put("digestRule", x.digestRule());
         e.set("identitySamples", x.identitySamples());
+        putNumber(e, x.number());
         return e;
     }
     private JsonNode pendingInitJson() {
@@ -339,7 +371,7 @@ public final class Stage1State {
             JsonNode v = e.getValue();
             Sample x = new Sample((ObjectNode) v.get("sampleId"), Json.text(v, "device"), Json.text(v, "metric"), Json.text(v, "memberKey"), getLong(v, "sourceTs"),
                 getLong(v, "status"), unvalue(v.get("value")), v.get("active"), origin(v.get("origin")), Json.text(v, "payloadDigest"), Json.text(v, "digestRule"),
-                v.get("replay").booleanValue());
+                v.get("replay").booleanValue(), getNumber(v));
             x.idConflict = v.get("idConflict").booleanValue();
             x.row = v.get("row").isNull() ? null : (ObjectNode) longs(v.get("row"));
             st.samples.put(e.getKey(), x);
@@ -364,7 +396,17 @@ public final class Stage1State {
             st.snapshots.put(e.getKey(), new Snapshot(Json.text(v, "device"), getLong(v, "sourceTs"), v.get("coherent").booleanValue(), v.get("valid").booleanValue(),
                 v.get("unitId").isNull() ? null : v.get("unitId").textValue(), v.get("visitId").isNull() ? null : v.get("visitId").textValue(),
                 v.get("present").isNull() ? null : v.get("present").booleanValue(), origin(v.get("origin")), Json.text(v, "payloadDigest"), Json.text(v, "digestRule"),
-                (ObjectNode) longs(v.get("identitySamples"))));
+                (ObjectNode) longs(v.get("identitySamples")), getNumber(v)));
+        });
+        n.get("numbers").fields().forEachRemaining(e -> {
+            JsonNode v = e.getValue();
+            SampleNumbers.Number x = new SampleNumbers.Number(Json.text(v, "device"), Json.text(v, "stream"), Json.safeLong(v.get("seq"), "seq", Json.NON_NEGATIVE), Json.safeLong(v.get("at"), "at", Json.NON_NEGATIVE));
+            v.get("claims").fields().forEachRemaining(e2 -> {
+                SampleNumbers.Claim c = new SampleNumbers.Claim(Json.text(e2.getValue(), "session"), e2.getValue().get("untimed").booleanValue());
+                e2.getValue().get("samples").fields().forEachRemaining(m -> c.samples.put(m.getKey(), Json.safeLong(m.getValue(), "samples", Json.NON_NEGATIVE)));
+                x.claims.put(e2.getKey(), c);
+            });
+            st.numbers.put(e.getKey(), x);
         });
         n.get("quarantined").forEach(k -> st.quarantined.put(k.textValue(), Boolean.TRUE));
         st.bind(DeadlineIndex.fromJson(n.get("deadlines")), Revisions.fromJson(n.get("revisions").get("workRecords")),
@@ -391,6 +433,7 @@ public final class Stage1State {
      *  measurements/<device>/t<sourceTs / 10 s>  measurements
      *  messages/<partition token>/o<offset / 64> raw bytes of admitted messages, by origin
      *  snapshots/<device>/t<sourceTs / 10 s>     plc-stamped snapshots (no sourceTs: by origin, as samples)
+     *  numbers/<device>/t<at / 10 s>             sample numbers (S12), by their first message's time
      *  quarantined/<partition token>/o<offset / 64>          origins already quarantined
      *  rev.work-records/<generation>/h<hash % 64>             the work-record revision chain, by visitRef hash
      *  rev.samples/<generation>/<device>/t<publishTs / 10 s>  the sample revision chain, by sampleId device and publishTs
@@ -420,7 +463,7 @@ public final class Stage1State {
         ids.addAll(deliveries.segmentIds()); ids.addAll(admissionVisits.segmentIds()); ids.addAll(sessions.segmentIds());
         for (DeadlineIndex.Deadline d : deadlines.all()) ids.add(DEADLINES + "/" + Segments.visitBucket(d.deadline()));
         ids.addAll(expired.segmentIds()); ids.addAll(samples.segmentIds()); ids.addAll(measurements.segmentIds()); ids.addAll(messages.segmentIds());
-        ids.addAll(snapshots.segmentIds()); ids.addAll(quarantined.segmentIds());
+        ids.addAll(snapshots.segmentIds()); ids.addAll(numbers.segmentIds()); ids.addAll(quarantined.segmentIds());
         ids.addAll(workRecordSegments.segmentIds()); ids.addAll(sampleRowSegments.segmentIds()); ids.addAll(dispositionSegments.segmentIds());
         return ids;
     }
@@ -450,6 +493,7 @@ public final class Stage1State {
             case MEASUREMENTS: n = Segments.entries(id, measurements.entries(id), Stage1State::measurementJson); break;
             case MESSAGES: n = Segments.entries(id, messages.entries(id), com.fasterxml.jackson.databind.node.TextNode::valueOf); break;
             case SNAPSHOTS: n = Segments.entries(id, snapshots.entries(id), Stage1State::snapshotJson); break;
+            case NUMBERS: n = Segments.entries(id, numbers.entries(id), Stage1State::numberJson); break;
             case QUARANTINED: {
                 SortedMap<String, Boolean> m = quarantined.entries(id);
                 if (m.isEmpty()) return null;
@@ -496,7 +540,7 @@ public final class Stage1State {
         byte[] h = segments.get(HEAD);
         if (h == null) throw new IllegalArgumentException("stage-1 segments without a head");
         ObjectNode n = ((ObjectNode) Segments.read(HEAD, h).get("state")).deepCopy();
-        ObjectNode d = Json.object(), av = Json.object(), ss = Json.object(), ex = Json.object(), s = Json.object(), m = Json.object(), msg = Json.object(), sn = Json.object();
+        ObjectNode d = Json.object(), av = Json.object(), ss = Json.object(), ex = Json.object(), s = Json.object(), m = Json.object(), msg = Json.object(), sn = Json.object(), nb = Json.object();
         ArrayNode dl = Json.JSON.createArrayNode();
         ObjectNode wr = Json.object(), sr = Json.object(), dr = Json.object();
         TreeSet<String> q = new TreeSet<>();
@@ -514,6 +558,7 @@ public final class Stage1State {
                 case MEASUREMENTS: merge(m, seg, id); break;
                 case MESSAGES: merge(msg, seg, id); break;
                 case SNAPSHOTS: merge(sn, seg, id); break;
+                case NUMBERS: merge(nb, seg, id); break;
                 case QUARANTINED: seg.get("entries").forEach(x -> { if (!q.add(x.textValue())) throw new IllegalArgumentException("quarantined " + x + " in two segments"); }); break;
                 case REV_WORK_RECORDS: ChainSegments.merge(wr, seg); break;
                 case REV_SAMPLES: ChainSegments.merge(sr, seg); break;
@@ -522,7 +567,7 @@ public final class Stage1State {
             }
         }
         n.set("deliveries", d); n.set("admissionVisits", av); n.set("sessions", ss); n.set("deadlines", dl);
-        n.set("expired", ex); n.set("samples", s); n.set("measurements", m); n.set("messages", msg); n.set("snapshots", sn);
+        n.set("expired", ex); n.set("samples", s); n.set("measurements", m); n.set("messages", msg); n.set("snapshots", sn); n.set("numbers", nb);
         ArrayNode qa = n.putArray("quarantined");
         q.forEach(qa::add);
         ObjectNode rev = n.putObject("revisions");

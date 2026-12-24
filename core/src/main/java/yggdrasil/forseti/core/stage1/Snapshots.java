@@ -61,9 +61,12 @@ final class Snapshots {
         if (x.valid()) devices.computeIfAbsent(x.device(), d -> new Device()).add(new Pos(x.sourceTs(), key), x);
     }
 
-    void removeIf(Predicate<Stage1State.Snapshot> p) {
+    void removeIf(Predicate<Stage1State.Snapshot> p) { removeIf(p, Set.of()); }
+
+    /** Removes the snapshots the predicate holds for, except those of {@code keep}. */
+    void removeIf(Predicate<Stage1State.Snapshot> p, Set<String> keep) {
         byKey.removeIf((key, x) -> {
-            if (!p.test(x)) return false;
+            if (keep.contains(key) || !p.test(x)) return false;
             unindex(key, x);
             return true;
         });

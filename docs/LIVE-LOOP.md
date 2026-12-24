@@ -95,8 +95,11 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
       `--lock` (the registry resolves the manifest's rule pin; only equipment carrying a member of the rule advances a station's W1,
       as in the recorder).
   15. `core`: `forseti generation new` on `<out>/state`, then `forseti run --engine core`.
-  16. `oracle`: `python -I -m forseti_oracle.cli all ... --check-journals <out>/core`.
-  17. `compare`: `forseti recordings compare <recording> --out <out>/compare`, the core gate's per-cut comparison on this one
+  16. `lineage`: step 15 runs the core with `--lineage <out>/lineage.jsonl`; this step runs `python -I scripts/check-lineage.py`. It
+      follows every work record back to the run, the definition files, the mapping release, the signed head, and the whole captured
+      partitions, and fails on a broken link.
+  17. `oracle`: `python -I -m forseti_oracle.cli all ... --check-journals <out>/core`.
+  18. `compare`: `forseti recordings compare <recording> --out <out>/compare`, the core gate's per-cut comparison on this one
       recording: a fresh generation on the fixture clock, the reference harness, the oracle with `--stream` beside the gate's journal
       fold (the bodies of the six tables at every cut), the gate's integrity checks (every delivered input has a disposition, the W1
       formula, W2 = W1) and the capture's ground truth (`outcome` `equal`); then the acceptance of the visits against the declared
@@ -119,7 +122,7 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
   frames, in wire order).
 - `recording/` (step-3 format; `expected.json` version 2, the samples in `expected-samples/`), `recording.capture-report.json` (rates, `lastBusinessEvent`, tails),
   `recording.dead-letter.jsonl`, `recording.capture-lock.json`.
-- `state/`, `generation.json`, `core/` (harness journals, `cuts.json`, `run.json`), `core-run.json`, `oracle/`.
+- `state/`, `generation.json`, `lineage.jsonl`, `core/` (harness journals, `cuts.json`, `run.json`), `core-run.json`, `oracle/`.
 - `compare/` (its own state, harness run, `diffs/` on a difference, `compare-report.json`), `recording.compare-report.json`.
 
 ## Committed recordings (`fixtures/live-recordings/<name>/`)

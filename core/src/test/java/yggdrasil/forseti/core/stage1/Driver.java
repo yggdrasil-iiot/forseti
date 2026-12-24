@@ -75,7 +75,11 @@ final class Driver {
     Inputs.InputRecord input(String topic, int partition, long offset, byte[] raw) {
         InputParser.Read read = InputParser.read(new Inputs.Origin(topic, partition, offset), null, raw);
         Routing.Outcome o = routing.route(read);
-        if (o instanceof Routing.Rejected r) { rejections.add(r); return read.record(); }
+        if (o instanceof Routing.Rejected r) {
+            rejections.add(r);
+            if (station.equals(r.numberStation())) pending.add(read.record());
+            return read.record();
+        }
         Routing.Routed routed = (Routing.Routed) o;
         if (!routed.station().equals(station)) return read.record();
         pending.add(read.record());

@@ -47,6 +47,10 @@ public final class Stage1Router extends ProcessFunction<Msg, Msg> {
     InputParser.Read read = InputParser.read(new Inputs.Origin(m.topic, m.partition, m.offset), m.keyText(), m.value);
     Routing.Outcome o = rt.router.route(read);
     if (o instanceof Routing.Routed r) out.collect(m.to(r.station()));
-    else ctx.output(REJECTS, m.to(null));
+    else {
+      ctx.output(REJECTS, m.to(null));
+      String numbers = ((Routing.Rejected) o).numberStation();
+      if (numbers != null) out.collect(m.to(numbers));
+    }
   }
 }

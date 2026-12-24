@@ -26,6 +26,25 @@ final class Sessions {
     /** A birthless session event (null birthPublishTs, plan D4) keys as {@code null}, which no message's integer birth can equal. */
     static String sessionKey(String edge, String device, Long birthPublishTs, long bdSeq) { return edge + "\u0000" + device + "\u0000" + birthPublishTs + "\u0000" + bdSeq; }
 
+    /** {@link #view(Stage1State, Long)} with the sample numbers applied (S12): delivered time leaves the gap and down intervals of its
+     *  device, lost time joins the gaps. An unknown (session-ambiguous) interval stays: a number does not say which birth the data had. */
+    static View view(Stage1State s, Long w, long maxMissing, long period) {
+        View v = view(s, w);
+        if (s.numbers.isEmpty()) return v;
+        Map<String, List<Interval>> down = new TreeMap<>(), gaps = new TreeMap<>();
+        for (String d : s.numbers.devices()) {
+            SampleNumbers.Evidence e = s.numbers.of(d, maxMissing, period);
+            for (Interval g : v.gaps(d)) for (Interval x : Coverage.subtract(List.of(g), e.delivered())) add(gaps, d, x);
+            for (Interval x : e.lost()) add(gaps, d, x);
+            for (Interval g : v.down(d)) for (Interval x : Coverage.subtract(List.of(g), e.delivered())) add(down, d, x);
+        }
+        v.gaps().forEach((d, l) -> { if (!s.numbers.devices().contains(d)) gaps.put(d, l); });
+        v.down().forEach((d, l) -> { if (!s.numbers.devices().contains(d)) down.put(d, l); });
+        for (List<Interval> l : down.values()) l.sort(Comparator.comparingLong(Interval::start));
+        for (List<Interval> l : gaps.values()) l.sort(Comparator.comparingLong(Interval::start));
+        return new View(down, gaps, v.unknown(), v.definitionChanged());
+    }
+
     static View view(Stage1State s, Long w) {
         long open = w == null ? Long.MAX_VALUE : w;
         Map<String, List<Up>> ups = new HashMap<>();

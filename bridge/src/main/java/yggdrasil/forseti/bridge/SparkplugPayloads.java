@@ -30,6 +30,9 @@ final class SparkplugPayloads {
     static final String UA_SERVER_TIMESTAMP = "ua_server_timestamp";
     /** Q-wire v1 (docs/contracts/upstream/q-wire.md, W2): the String property of a metric with {@code is_null = true}. */
     static final String MISSING_REASON = "missing_reason";
+    /** Q-wire v2 draft (Muninn's q-wire-v2.md): the properties of a numbered DDATA and of a replayed one. */
+    static final String SAMPLE_STREAM = "sample_stream", SAMPLE_SEQ = "sample_seq", DEFINITION_SHA256 = "definition_sha256",
+        SAMPLED_AT = "sampled_at";
 
     private SparkplugPayloads() {}
 
@@ -40,7 +43,7 @@ final class SparkplugPayloads {
     }
 
     /** One metric: its name (null for an alias-only metric), Tahu type and value, and its own timestamp only when the wire carries one. */
-    record DecodedMetric(String name, boolean aliasOnly, MetricDataType type, Object value, boolean isNull, Long timestamp, PropertySet properties) {}
+    record DecodedMetric(String name, boolean aliasOnly, MetricDataType type, Object value, boolean isNull, Long timestamp, PropertySet properties, boolean historical) {}
 
     /** A decoded payload: timestamp and seq as on the wire (null when absent), and its metrics in wire order. */
     record Decoded(Long timestamp, Long seq, List<DecodedMetric> metrics) {
@@ -65,7 +68,7 @@ final class SparkplugPayloads {
         if (aliasOnly) {
             // Without a name Tahu cannot resolve the type of a data metric; the frame is refused whole, so only presence is kept.
             for (SparkplugBProto.Payload.Metric m : proto.getMetricsList())
-                out.add(new DecodedMetric(m.hasName() ? m.getName() : null, !m.hasName(), null, null, false, m.hasTimestamp() ? m.getTimestamp() : null, null));
+                out.add(new DecodedMetric(m.hasName() ? m.getName() : null, !m.hasName(), null, null, false, m.hasTimestamp() ? m.getTimestamp() : null, null, m.getIsHistorical()));
             return new Decoded(ts, seq, List.copyOf(out));
         }
         SparkplugBPayload payload;
@@ -77,7 +80,7 @@ final class SparkplugPayloads {
             Metric m = metrics.get(i);
             SparkplugBProto.Payload.Metric w = proto.getMetrics(i);
             out.add(new DecodedMetric(w.getName(), false, m.getDataType(), m.getValue(), Boolean.TRUE.equals(m.isNull()),
-                w.hasTimestamp() ? w.getTimestamp() : null, m.getProperties()));
+                w.hasTimestamp() ? w.getTimestamp() : null, m.getProperties(), w.getIsHistorical()));
         }
         return new Decoded(ts, seq, List.copyOf(out));
     }

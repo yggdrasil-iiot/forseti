@@ -11,7 +11,8 @@ tagged with the cut it was delivered in, and the per-station ``admissionW`` and 
 * ``sessions_of``: gap, down and unknown intervals of a device (S8).
 * ``attribute``: S9 as one sweep over the samples sorted by ``sourceTs`` against the visits sorted by window start.
 * ``coverage``: S6 for one visit; ``work_record_body`` and ``sample_row_body`` assemble the bodies (S5 status precedence).
-* ``plc_visits_of``: P1-P3.
+* ``evidence_of``, ``apply_evidence``: S12, what the sample numbers of a device prove delivered or lost.
+* ``plc_visits_of``: P1-P4.
 """
 from __future__ import annotations
 
@@ -388,6 +389,71 @@ def sessions_of(events: list, last_obs_before, w1) -> DeviceSessions:
     return ds
 
 
+# --- sample numbers (S12) -----------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Evidence:
+    """What the sample numbers of one device prove. ``numbers``: (stream, seq) -> its time, None for a message without any source time;
+    a number claimed with two different times is void and absent here."""
+    numbers: dict = field(default_factory=dict)
+    delivered: list = field(default_factory=list)   # disjoint sorted [a, b): no sample read in it is missing
+    lost: list = field(default_factory=list)        # [a, b): between two delivered samples, at least one is missing or unprovable
+
+    def unbroken(self, a: tuple, b: tuple) -> bool:
+        """Whether every number from a to b (same stream, a before b) was delivered."""
+        return a[0] == b[0] and a[1] < b[1] and all((a[0], q) in self.numbers for q in range(a[1], b[1] + 1))
+
+
+def evidence_of(claims: dict, max_missing: int, period: int) -> Evidence:
+    """``claims``: (stream, seq) -> the set of times the admitted messages of that number carry (None: no source time)."""
+    ev = Evidence({n: next(iter(ts)) for n, ts in claims.items() if len(ts) == 1})
+    covers, spans = [], []
+    for stream in sorted({s for s, _ in ev.numbers}):
+        seqs = sorted(q for s, q in ev.numbers if s == stream)
+        timed = [q for q in seqs if ev.numbers[(stream, q)] is not None]
+        if not timed:
+            continue
+        rank = {q: i for i, q in enumerate(seqs)}
+        for a, b in zip(timed, timed[1:]):
+            ta, tb = ev.numbers[(stream, a)], ev.numbers[(stream, b)]
+            if rank[b] - rank[a] != b - a:                       # a number between them is missing or void
+                ev.lost.append((min(ta, tb) + 1, max(ta, tb)))
+            elif 0 <= tb - ta <= (b - a + max_missing) * period:
+                covers.append((ta, tb + 1))
+        times = [ev.numbers[(stream, q)] for q in timed]
+        spans.append((min(times), max(times)))
+    spans.sort()
+    ev.lost.extend((max(x[1] for x in spans[:i]) + 1, spans[i][0]) for i in range(1, len(spans)))   # after every stream before it
+    ev.lost = sorted(x for x in ev.lost if x[0] < x[1])
+    for a, b in sorted(covers):
+        if ev.delivered and a <= ev.delivered[-1][1]:
+            ev.delivered[-1] = (ev.delivered[-1][0], max(b, ev.delivered[-1][1]))
+        else:
+            ev.delivered.append((a, b))
+    return ev
+
+
+def minus(iv: tuple, holes: list) -> list:
+    """``iv`` without the disjoint sorted ``holes``."""
+    out, lo = [], iv[0]
+    for a, b in holes:
+        if b <= lo or a >= iv[1]:
+            continue
+        if a > lo:
+            out.append((lo, a))
+        lo = max(lo, b)
+    if lo < iv[1]:
+        out.append((lo, iv[1]))
+    return out
+
+
+def apply_evidence(ds: DeviceSessions, ev: Evidence) -> None:
+    """Delivered time leaves the gap and down intervals, lost time joins the gaps; an unknown (session-ambiguous) interval stays."""
+    ds.gaps = [r for iv in ds.gaps for r in minus(iv, ev.delivered)] + ev.lost
+    ds.down = [r for iv in ds.down for r in minus(iv, ev.delivered)]
+
+
 def _inside(t, intervals) -> bool:
     return any(a <= t < b for a, b in intervals)
 
@@ -530,6 +596,7 @@ class Stage1:
         sessions: dict[str, list] = {}
         session_seen: dict[bytes, list] = {}
         messages: list[tuple[Delivery, inputs.Message]] = []
+        untimed: list[inputs.Message] = []       # numbered messages refused only for having no source time (S12)
 
         for d in order:
             r = d.read
@@ -568,6 +635,8 @@ class Stage1:
                     continue
                 if all(x.sourceTs is None for x in m.members):
                     disps.append(Disposition(d, MESSAGES, ident, "message", "rejected", "no-source-timestamp", _refs(d)))
+                    if m.number is not None and m.definitionSha256 == self.definitions[m.device].get("sha256"):
+                        untimed.append(m)
                     continue
                 if m.definitionSha256 != self.definitions[m.device].get("sha256"):
                     disps.append(Disposition(d, MESSAGES, ident, "message", "rejected", "definition-mismatch", _refs(d)))
@@ -652,6 +721,33 @@ class Stage1:
                             if disp.delivery not in quarantine:
                                 quarantine.append(disp.delivery)
 
+        # S12: the times each sample number was delivered with, from the admitted samples that are in no conflict
+        claims: dict[str, dict] = {}
+        numbers_of: dict[str, set] = {}          # message identity -> the numbers it came with; one that came with two proves neither
+        for m in [*untimed, *(m for _, m in messages)]:
+            if m.number is not None:
+                numbers_of.setdefault(key_text(inputs.message_id(m)), set()).add(m.number)
+        two = {k for k, n in numbers_of.items() if len(n) > 1}
+        for m in untimed:
+            if (m.edge, m.device, m.birthPublishTs, m.bdSeq) not in changed and (not two or key_text(inputs.message_id(m)) not in two):
+                claims.setdefault(m.device, {}).setdefault(m.number, set()).add(None)
+        timed: dict[tuple, int] = {}             # (device, number, message identity) -> its largest admitted time, over its deliveries
+        for d, m in messages:
+            if m.number is None or (m.edge, m.device, m.birthPublishTs, m.bdSeq) in changed or (two and key_text(inputs.message_id(m)) in two):
+                continue
+            ts = []
+            for mem in m.members:
+                skey = d.memo.get(("sample", mem.metric)) or key_text(inputs.sample_id(m, mem.metric))
+                smp = sample_of[skey]
+                if mem.sourceTs is not None and smp.admitted and not smp.conflict and all(x.reason != "identity-conflict" for _, x in sample_seen[skey]):
+                    ts.append(mem.sourceTs)
+            if ts:
+                k = (m.device, m.number, key_text(inputs.message_id(m)))
+                timed[k] = max(ts + [timed[k]] if k in timed else ts)
+        for (device, number, _), t in timed.items():
+            claims.setdefault(device, {}).setdefault(number, set()).add(t)
+        evidence = {dev: evidence_of(c, self.max_missing, self.P) for dev, c in claims.items()}
+
         # per station: visits, sessions, attribution, bodies
         work: dict[str, dict] = {}
         rows: dict[str, dict] = {}
@@ -675,9 +771,11 @@ class Stage1:
                     i = bisect.bisect_left(times, t)
                     return times[i - 1] if i > 0 else None
                 dev_sessions[dev] = sessions_of(sessions.get(dev, []), before, W)
+                if dev in evidence:
+                    apply_evidence(dev_sessions[dev], evidence[dev])
             occ_visits = visits_of(station, occ[station], self.rs.occupancy, W)
             if self.mode == "plc-stamped":
-                vs = self.plc_visits_of(station, ss, W, disps)
+                vs = self.plc_visits_of(station, ss, W, disps, evidence)
                 if self.cross_check != "occupancy":
                     occ_visits = []
             else:
@@ -906,7 +1004,27 @@ class Stage1:
             ts.add(x.sourceTs)
         return len(ts) == 1
 
-    def plc_visits_of(self, station: str, ss: list, W, disps: list) -> list[Visit]:
+    def _witnessed(self, device: str, start: int, visit: str, seen: list, evidence: dict) -> bool:
+        """P4: whether the equipment was seen just before the visit's first true: its latest valid snapshot before ``start`` is at most
+        ``(maxMissingPeriods + 1) * expectedPeriodMs`` older and, when both carry a sample number, no number between them is missing.
+        ``seen``: the equipment's valid snapshots as sorted (sourceTs, message identity, number, visit, present)."""
+        i = bisect.bisect_left(seen, (start, ""))
+        if i == 0 or start - seen[i - 1][0] > (self.max_missing + 1) * self.P:
+            return False
+        a = seen[i - 1][2]
+        b = next((x[2] for x in seen[i:] if x[0] == start and x[3] == visit and x[4]), None)
+        return a is None or b is None or (device in evidence and evidence[device].unbroken(a, b))
+
+    def _valid_snapshot(self, s: Sample) -> bool:
+        if not self._coherent_sample(s):
+            return False
+        im = self._identity_members(s.device)
+        by = {x.metric: x for x in s.message.members}
+        u, v, p = by[im["unit"]], by[im["visit"]], by[im["present"]]
+        return isinstance(u.value, str) and isinstance(v.value, str) and isinstance(p.value, bool) and \
+            all(quality_class(x.uaStatusCode, self.uncertain) in ("good", "uncertain-accepted") for x in (u, v, p))
+
+    def plc_visits_of(self, station: str, ss: list, W, disps: list, evidence: dict) -> list[Visit]:
         """P1-P2: per identified equipment of the station, the coherent snapshots ordered by sourceTs give each visitId's start (the
         earliest present=true) and end (the earliest later present=false with the same id); an id change while present stays true
         leaves the earlier visit open with missing-visit-close."""
@@ -949,6 +1067,15 @@ class Stage1:
                         ended.add(vi)
                     if current == vi:
                         current = None
+        seen: dict[str, dict] = {}   # device -> message identity -> (sourceTs, message identity, number, visit, present) of its valid snapshot
+        for s in ss:
+            if s.device in snaps and s.admitted and s.ts is not None and self._valid_snapshot(s):
+                k = s.memo.get("message")
+                if k is None:
+                    k = s.memo["message"] = key_text(inputs.message_id(s.message))
+                im, by = self._identity_members(s.device), {x.metric: x.value for x in s.message.members}
+                seen.setdefault(s.device, {}).setdefault(k, (s.ts, k, s.message.number, by[im["visit"]], by[im["present"]]))
+        ordered = {dev: sorted(x.values(), key=lambda y: y[:2]) for dev, x in seen.items()}
         out = []
         for vi, devs in per.items():
             starts = {e["start"] for e in devs.values()}
@@ -970,6 +1097,8 @@ class Stage1:
                 v.valid_arrival = False
             for dev, e in devs.items():
                 v.per_equipment[dev] = (e["start"], e["end"] if e["end"] is not None else e["change"])
+                if not self._witnessed(dev, e["start"], vi, ordered.get(dev, []), evidence):
+                    v.reasons.add("unwitnessed-visit-start")
             out.append(v)
         conflicted = {vi for vi, us in units.items() if len(us) > 1}
         if conflicted:

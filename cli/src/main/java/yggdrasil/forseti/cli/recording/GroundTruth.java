@@ -160,7 +160,7 @@ final class GroundTruth {
     /** A visit as the inputs delivered through one cut claim it. */
     static final class Claim {
         String ref, key, unit, station; long enter; Long leave; Long attributionEnd;
-        boolean declared, conflict, overlap, correctionConflict, missingVisitClose, inconsistent;
+        boolean declared, conflict, overlap, correctionConflict, missingVisitClose, inconsistent, unwitnessed;
         String errorReason; Long boundedAt;   // plc: the ID change that ends this ID's evidence without a close
         boolean retracted() { return declared || conflict || overlap; }
         long lo, hi;
@@ -276,11 +276,12 @@ final class GroundTruth {
         return all;
     }
 
-    /** P1-P3 from the delivered coherent snapshots of each identified equipment. */
+    /** P1-P4 from the delivered coherent snapshots of each identified equipment. */
     List<Claim> plcClaims(int k) {
         Map<String, Claim> byVisit = new TreeMap<>();
         Map<String, Map<String, long[]>> perEquipment = new TreeMap<>();   // visitId -> equipment -> {start, end|-1, change|-1}
         Map<String, String> unitOf = new HashMap<>(), stationOfVisit = new HashMap<>();
+        Set<String> unwitnessed = new HashSet<>();
         for (String eq : rule.identity().keySet()) {
             List<Sample> l = samplesByDevice.getOrDefault(eq, List.of());
             String presentMetric = rule.identity().get(eq)[2];
@@ -298,6 +299,13 @@ final class GroundTruth {
                     if (f != null && f[1] < 0 && f[0] < x.sourceTs()) f[1] = x.sourceTs();
                 }
             }
+            // P4: the last snapshot before a visit's start is at most (maxMissing + 1) periods older, and no number between the two is missing
+            life.forEach((v, f) -> {
+                long before = Long.MIN_VALUE;
+                for (Sample x : snaps) if (x.sourceTs() < f[0]) before = Math.max(before, x.sourceTs());
+                if (before == Long.MIN_VALUE || f[0] - before > (rule.maxMissing() + 1) * rule.period()) unwitnessed.add(v);
+                else if (skipped(numbers.getOrDefault(eq, List.of()).stream().filter(n -> n.batch() <= k).toList(), before, f[0])) unwitnessed.add(v);
+            });
             life.forEach((v, f) -> perEquipment.computeIfAbsent(v, x -> new TreeMap<>()).put(eq, f));
         }
         for (Map.Entry<String, Map<String, long[]>> e : perEquipment.entrySet()) {
@@ -312,6 +320,7 @@ final class GroundTruth {
             c.enter = starts.iterator().next();
             long end = ends.iterator().next();
             c.inconsistent = starts.size() > 1 || ends.size() > 1;
+            c.unwitnessed = unwitnessed.contains(e.getKey());
             c.leave = ends.size() == 1 && end >= 0 ? end : null;
             // P2: a VisitId change while present leaves the earlier visit open, missing-visit-close, attributionEnd = the change snapshot's sourceTs
             if (c.leave == null && change != null) { c.missingVisitClose = true; c.boundedAt = change; c.attributionEnd = change; }
@@ -327,7 +336,70 @@ final class GroundTruth {
 
     record Intervals(Map<String, List<long[]>> unknown, Map<String, List<long[]>> down, Map<String, List<long[]>> gaps) {}
 
-    private Intervals sessionIntervals(int k) { return sessionIntervals(sessions, k, dev -> w1(stationOf.get(dev), k), samplesByDevice); }
+    private Intervals sessionIntervals(int k) {
+        Intervals iv = sessionIntervals(sessions, k, dev -> w1(stationOf.get(dev), k), samplesByDevice);
+        numbers.forEach((dev, l) -> numbered(iv, dev, l.stream().filter(n -> n.batch() <= k).toList()));
+        return iv;
+    }
+
+    /** One delivered message's sample number (Q-wire v2) and its largest sourceTs, null when no member has one. */
+    record Numbered(String stream, long seq, Long ts, int batch) {}
+    private final Map<String, List<Numbered>> numbers = new HashMap<>();
+    void number(String device, Numbered n) { numbers.computeIfAbsent(device, x -> new ArrayList<>()).add(n); }
+
+    /** Whether the numbers delivered at {@code from} and {@code to} are of two streams, or one between them never came. */
+    private static boolean skipped(List<Numbered> l, long from, long to) {
+        Numbered a = null, b = null;
+        for (Numbered n : l) { if (n.ts() != null && n.ts() == from) a = n; if (n.ts() != null && n.ts() == to) b = n; }
+        if (a == null || b == null) return false;
+        if (!a.stream().equals(b.stream())) return true;
+        Set<Long> came = new HashSet<>();
+        for (Numbered n : l) if (n.stream().equals(a.stream())) came.add(n.seq());
+        for (long q = a.seq(); q <= b.seq(); q++) if (!came.contains(q)) return true;
+        return a.seq() >= b.seq();
+    }
+
+    /** S12 from the numbers alone, for one device: walks each stream number by number. Two timed numbers with every number between them
+     *  delivered give the time between them back; a number that never came, or came with two times, makes it a gap, and so does a change
+     *  of stream. Conflicting measurements are not looked at: no capture the live gate accepts has them. */
+    private void numbered(Intervals iv, String dev, List<Numbered> l) {
+        Map<String, TreeMap<Long, Set<Long>>> streams = new TreeMap<>();
+        for (Numbered n : l) streams.computeIfAbsent(n.stream(), x -> new TreeMap<>()).computeIfAbsent(n.seq(), x -> new HashSet<>()).add(n.ts());
+        List<long[]> back = new ArrayList<>(), lost = new ArrayList<>(), spans = new ArrayList<>();
+        for (TreeMap<Long, Set<Long>> s : streams.values()) {
+            Long at = null, atSeq = null, lo = null, hi = null;
+            boolean whole = true;
+            for (long q = s.firstKey(); q <= s.lastKey(); q++) {
+                Set<Long> ts = s.getOrDefault(q, Set.of());
+                if (ts.size() != 1) { whole = false; continue; }
+                Long t = ts.iterator().next();
+                if (t == null) continue;
+                if (at != null && !whole) lost.add(new long[] {Math.min(at, t) + 1, Math.max(at, t)});
+                if (at != null && whole && t >= at && t - at <= (q - atSeq + rule.maxMissing()) * rule.period()) back.add(new long[] {at, t + 1});
+                at = t; atSeq = q; whole = true;
+                lo = lo == null ? t : Math.min(lo, t); hi = hi == null ? t : Math.max(hi, t);
+            }
+            if (lo != null) spans.add(new long[] {lo, hi});
+        }
+        spans.sort(Comparator.<long[]>comparingLong(x -> x[0]).thenComparingLong(x -> x[1]));
+        for (int i = 1; i < spans.size(); i++) {
+            spans.get(i)[1] = Math.max(spans.get(i)[1], spans.get(i - 1)[1]);   // the latest time so far
+            lost.add(new long[] {spans.get(i - 1)[1] + 1, spans.get(i)[0]});
+        }
+        for (Map<String, List<long[]>> m : List.of(iv.gaps(), iv.down())) {
+            List<long[]> left = new ArrayList<>(m.getOrDefault(dev, List.of()));
+            for (long[] b : back) {
+                List<long[]> next = new ArrayList<>();
+                for (long[] g : left) {
+                    if (g[0] < Math.min(g[1], b[0])) next.add(new long[] {g[0], Math.min(g[1], b[0])});
+                    if (Math.max(g[0], b[1]) < g[1]) next.add(new long[] {Math.max(g[0], b[1]), g[1]});
+                }
+                left = next;
+            }
+            if (m == iv.gaps()) for (long[] g : lost) if (g[0] < g[1]) left.add(g);
+            if (left.isEmpty()) m.remove(dev); else m.put(dev, left);
+        }
+    }
 
     /** The session intervals of the sessions delivered through cut {@code k}; {@code openOf} gives a device's W1 at that cut. */
     static Intervals sessionIntervals(List<Delivery> sessions, int k, java.util.function.ToLongFunction<String> openOf, Map<String, List<Sample>> samplesByDevice) {
@@ -524,6 +596,7 @@ final class GroundTruth {
         if (c.leave == null && w != Long.MIN_VALUE && w >= c.enter + rule.horizon()) reasons.add("missing-departure");
         if (c.missingVisitClose) reasons.add("missing-visit-close");
         if (c.inconsistent) reasons.add("inconsistent-visit-boundary");
+        if (c.unwitnessed) reasons.add("unwitnessed-visit-start");
         if (c.correctionConflict) reasons.add("correction-conflict");
         String st, retraction = null;
         if (c.declared && rule.mode().equals("occupancy-join")) { st = "retracted"; retraction = "error-declaration"; }

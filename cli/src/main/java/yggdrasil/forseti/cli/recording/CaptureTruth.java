@@ -109,6 +109,7 @@ public final class CaptureTruth {
         List<GroundTruth.Delivery> occ = new ArrayList<>(), ses = new ArrayList<>(), inc = new ArrayList<>();
         Map<String, Integer> duplicates = new TreeMap<>();
         Set<String> seen = new HashSet<>();
+        Map<String, List<GroundTruth.Numbered>> numbers = new LinkedHashMap<>();
         boolean occupancyRead = !(rule.mode().equals("plc-stamped") && rule.crossCheck().equals("none"));
         for (Input i : inputs) {
             switch (i.topic()) {
@@ -131,6 +132,8 @@ public final class CaptureTruth {
                         if (x.metric().equals("VisitPresent") && x.value().isBoolean()) present = x.value().booleanValue();
                     }
                     boolean coherent = ts.size() == 1 && !ts.contains(null);
+                    if (m.number() != null) numbers.computeIfAbsent(m.device(), x -> new ArrayList<>()).add(new GroundTruth.Numbered(m.number().stream(), m.number().seq(),
+                        ts.stream().filter(Objects::nonNull).max(Long::compare).orElse(null), i.batch()));
                     for (Inputs.Member x : m.members()) {
                         if (x.sourceTs() == null) continue;
                         samples.add(new GroundTruth.Sample(m.edge(), m.birthPublishTs(), m.bdSeq(), m.seq(), m.publishTs(), m.device(), x.metric(), x.sourceTs(),
@@ -150,6 +153,8 @@ public final class CaptureTruth {
         occ.sort(byBatch); ses.sort(byBatch); inc.sort(byBatch);
         Map<String, GroundTruth.VisitFacts> vf = new HashMap<>();
         facts.forEach((k, v) -> vf.put(k, new GroundTruth.VisitFacts(v.visitRef(), v.arrivalEventId(), v.tools())));
-        return new GroundTruth(rule, source, stationOf, samples, occ, ses, inc, w1, batches, vf, evidence, duplicates);
+        GroundTruth truth = new GroundTruth(rule, source, stationOf, samples, occ, ses, inc, w1, batches, vf, evidence, duplicates);
+        numbers.forEach((device, l) -> l.forEach(n -> truth.number(device, n)));
+        return truth;
     }
 }

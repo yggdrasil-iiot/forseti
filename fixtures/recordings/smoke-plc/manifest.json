@@ -4,7 +4,7 @@
   "synthetic": false,
   "source": {
     "scenario": "smoke-plc",
-    "scenarioSha256": "dc6be84c5abad265d765061470d4254962e9dde0eb41b4a44d4a8d7393e9183d",
+    "scenarioSha256": "e5c9c050a6ab7eb2621fd976b55694db5002ae41760abfbc8bc196da3c854660",
     "generator": "forseti recordings build 0.1.0",
     "seed": 20261109,
     "overlays": [
@@ -18,7 +18,7 @@
         "visitId": "V1",
         "unit": "UNIT0000000000001",
         "present": {
-          "from": 600000,
+          "from": 601000,
           "to": 660000
         }
       }
@@ -964,13 +964,13 @@
   "settleTargetW": 1794183780000,
   "tailMs": 751000,
   "digests": {
-    "expected.json": "007454a4d5302b78845fd41c40d14260a012c10ebb4901f503764e5fb83d5114",
-    "mfg.occupancy/0.jsonl": "7f2e7d1988b2b2d8af141c4047b017d26d113124ae0e19e2780bc4fccb71242a",
+    "expected.json": "c458d6b6fb180358a6bd295efa4df1121a913f67065eded7078f81efeccf5b76",
+    "mfg.occupancy/0.jsonl": "6a7e00d74927a2bdeaf513d3c4d876bb23325c9ad0c55b2f0af780c5f118b161",
     "mfg.occupancy/1.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "mfg.occupancy/2.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "ot.messages/1.jsonl": "7e220d431a22ba5928f3cb7471a1e7569c2d30c231e713eda239e8246fe85809",
+    "ot.messages/1.jsonl": "fb526b28c19f12873669d4b27096b97481e7102f3ced5c78e71b5d3e2fe0ac94",
     "ot.messages/2.jsonl": "f22b86208db8cb1c8ed9646e1b5da1f0285af3abb2aacf1423fe3fb8f80c765c",
-    "ot.messages/4.jsonl": "65dd850719431a49b57225ced6c9b9c943b21180d0e986f4b9fe24fb3e9cb34d",
+    "ot.messages/4.jsonl": "ca34c6e8b676f0b2c895093644f7b88f2a4b1ccc289cbd3622df716ef825177a",
     "ot.messages/5.jsonl": "dba45547fce20bcf4447d22606605e6715d50ff8f0f5548f14898083bef25c9c",
     "ot.sessions/1.jsonl": "f36d75d4df62cefd89233da4b6119a935c6a9a5917bf12ed7c3818be0b9a3de8",
     "ot.sessions/2.jsonl": "5e5ef5adf0f8bd4b50eec21f232c8130e502da1280ac21f2e53f820be75a43c0",

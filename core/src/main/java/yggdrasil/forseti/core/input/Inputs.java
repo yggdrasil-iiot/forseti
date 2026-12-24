@@ -22,7 +22,16 @@ public final class Inputs {
     /** The five {@code missing_reason} values of Muninn's Q-wire v1 contract (docs/contracts/upstream/q-wire.md), in table order. */
     public static final List<String> Q_WIRE_MISSING_REASONS = List.of("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch");
     public record ProcessMessage(String edge, String device, long birthPublishTs, long bdSeq, long seq, long publishTs, Long bridgeReceivedAt,
-                                 String definitionSha256, List<Member> members, List<MemberRejection> rejectedMembers) {}
+                                 String definitionSha256, List<Member> members, List<MemberRejection> rejectedMembers, SampleNumber number) {
+        /** A Q-wire v1 message: no sample number. */
+        public ProcessMessage(String edge, String device, long birthPublishTs, long bdSeq, long seq, long publishTs, Long bridgeReceivedAt,
+                              String definitionSha256, List<Member> members, List<MemberRejection> rejectedMembers) {
+            this(edge, device, birthPublishTs, bdSeq, seq, publishTs, bridgeReceivedAt, definitionSha256, members, rejectedMembers, null);
+        }
+    }
+    /** The Q-wire v2 number of the read a message carries: {@code sampleStream} and {@code sampleSeq}. A replayed message keeps the number
+     *  its sample had when it was read; {@code isHistorical} is the bridge's and decides nothing here. */
+    public record SampleNumber(String stream, long seq) {}
     /** A session event. {@code birthPublishTs} and {@code atSeq} are null only for the birthless {@code session-ambiguous} variant
      *  (spec Session events, plan D4): the NDEATH of a connection whose NBIRTH the bridge never observed has no birth to name, and its
      *  {@code atSeq} is the device's last observed {@code seq} or null; the bridge never invents either. Every other kind carries both. */

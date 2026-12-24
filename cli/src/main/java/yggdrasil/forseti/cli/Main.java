@@ -12,6 +12,7 @@ import yggdrasil.forseti.cli.gate.CoreGate;
 import yggdrasil.forseti.cli.gate.EngineCheck;
 import yggdrasil.forseti.cli.recording.EngineScenarios;
 import yggdrasil.forseti.cli.generation.GenerationCli;
+import yggdrasil.forseti.cli.harness.Lineage;
 import yggdrasil.forseti.cli.harness.ReferenceEngine;
 import yggdrasil.forseti.cli.live.CaptureLock;
 import yggdrasil.forseti.cli.recording.Recording;
@@ -155,6 +156,7 @@ public final class Main {
         err.println("       forseti run --engine core --recording <dir> --registry <dir> --state <dir> --generation <n> --out <run dir>");
         err.println("                   [--seed <n>] [--shuffle | --replay event-time [--replay-lock <file>]] [--subscribe <topic>=<p,p>[;<topic>=<p,p>]]");
         err.println("                   [--artifact-sha256 <hex>] [--negative-control <name>] [--w1-form per-station|min-over-partitions]");
+        err.println("                   [--lineage <file> --lineage-kafka kafka://<host>:<port> [--lineage-topic-prefix <prefix>]]");
         err.println("       forseti generation new --state <dir> --mappings <dir> --trusted-keys <file> --stream <s> [--stream <s2>] --rule <id>@<version>");
         err.println("                   [--recording <dir>] [--definitions <file>]");
         err.println("       forseti generation retire --state <dir> --generation <n>");
@@ -168,8 +170,9 @@ public final class Main {
      *  corrupt control log is the refusal {@code control-log-corrupt}), or a usage or input error (exit 2). */
     private static int run(Args f, String command, PrintStream out, PrintStream err) {
         ReferenceEngine.Options o;
+        Lineage lineage = null;
         try {
-            f.only(Set.of("engine", "recording", "registry", "state", "generation", "out", "seed", "shuffle", "subscribe", "artifact-sha256", "replay", "replay-lock",
+            f.only(Set.of("lineage", "lineage-kafka", "lineage-topic-prefix", "engine", "recording", "registry", "state", "generation", "out", "seed", "shuffle", "subscribe", "artifact-sha256", "replay", "replay-lock",
                 "negative-control", "w1-form"));
             if (!"core".equals(f.required("engine"))) throw new IllegalArgumentException("--engine core is the only engine of this step");
             long generation = number(f.required("generation"), "--generation", 1);
@@ -180,10 +183,14 @@ public final class Main {
                 Path.of(f.required("out")), seed, f.has("shuffle"), subscribe(f.get("subscribe").orElse(null)), artifact, command,
                 f.get("replay").orElse(null), f.get("replay-lock").map(Path::of).orElse(null), f.get("negative-control").orElse(null),
                 W1Form.of(f.get("w1-form").orElse(null)));
+            // a replay judges a recording derived from the capture, which the events could not tell apart from the captured topics
+            if (f.has("lineage") && f.has("replay")) throw new IllegalArgumentException("--lineage does not go with --replay");
+            if (f.has("lineage")) lineage = new Lineage(Path.of(f.required("lineage")), f.required("lineage-kafka"), f.get("lineage-topic-prefix").orElse(null), Clock.systemUTC());
+            else if (f.has("lineage-kafka") || f.has("lineage-topic-prefix")) throw new IllegalArgumentException("--lineage-kafka and --lineage-topic-prefix need --lineage");
         } catch (IllegalArgumentException e) { err.println(e.getMessage()); return usage(err); }
         try {
             GenerationCli.prepareRun(o.state(), o.generation(), o.recording());
-            ReferenceEngine.Result r = ReferenceEngine.run(o);
+            ReferenceEngine.Result r = ReferenceEngine.run(o, lineage);
             ObjectNode n = Json.object().put("runId", r.runId());
             Json.putSafe(n, "generation", o.generation());
             Json.putSafe(n, "cuts", r.cuts());

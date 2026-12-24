@@ -6,7 +6,7 @@
       "visitRef": "visit-1",
       "unitId": "UNIT0000000000001",
       "station": "synthetic-site:line2:station1",
-      "enter": 1794183000000,
+      "enter": 1794183001000,
       "leave": 1794183060000,
       "toolsUsed": [
         "synthetic-site:line2:station1:nutrunner1"
@@ -22,7 +22,7 @@
         "synthetic-site:line2:station1",
         "synthetic-site:line2:station1:nutrunner1"
       ],
-      "enter": 1794183000000,
+      "enter": 1794183001000,
       "leave": 1794183060000
     }
   ],
