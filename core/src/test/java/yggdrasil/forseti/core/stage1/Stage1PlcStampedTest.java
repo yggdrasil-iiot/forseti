@@ -372,4 +372,21 @@ class Stage1PlcStampedTest {
         for (Object o : d.outputs) if (o instanceof Row r && r.topic().equals(topic)) s.add(Canonical.utf8(Canonical.bytes(r.logicalKey())));
         return s;
     }
+
+    /** Two valid snapshots of one equipment and sourceTs, one present and one absent: neither ends the visit, in either arrival order. */
+    @Test void snapshotsThatContradictEachOtherDoNotCount() {
+        for (boolean absentFirst : new boolean[] {true, false}) {
+            Driver d = plc();
+            scans(d, T, T + 10_000, "V1", U1, true);
+            msg(d, S1, T + 10_000, "V1", U1, true);
+            msg(d, NR1, T + 10_000, "V1", U1, !absentFirst);
+            msg(d, NR1, T + 10_000, "V1", U1, absentFirst);
+            scans(d, T + 11_000, T + 60_000, "V1", U1, true);
+            scans(d, T + 60_000, T + 65_000, "V1", U1, false);
+            d.cut(T + 60_000 + L);
+            JsonNode w = workRecord(d, "V1");
+            assertEquals(T + 60_000, w.get("interval").get("leave").longValue());
+            for (JsonNode r : w.get("insufficiencyReasons")) assertNotEquals("inconsistent-visit-boundary", r.asText());
+        }
+    }
 }
