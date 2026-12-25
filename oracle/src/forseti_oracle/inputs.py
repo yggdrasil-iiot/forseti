@@ -172,6 +172,7 @@ class Message:
     members: tuple
     rejected_members: tuple  # (metric, check, missingReason) of members that did not parse; see _missing_reason
     number: tuple | None = None   # (sampleStream, sampleSeq) of a Q-wire v2 message, None for a v1 one
+    record_kind: str | None = None   # of a joining record (Q-wire event v2), None for a message of samples
 
 
 @dataclass(frozen=True)
@@ -260,6 +261,10 @@ def _message(v: dict) -> Message:
         if not _text(v, "sampleStream"):
             raise SchemaInvalid("sampleStream")
         number = (v["sampleStream"], safe_int(v.get("sampleSeq"), "sampleSeq"))
+    kind = None
+    if v.get("recordKind") is not None:   # a joining record names its group too
+        kind = _text(v, "recordKind")
+        _text(v, "group")
     ms = v.get("members")
     if not isinstance(ms, list):
         raise SchemaInvalid("members")
@@ -274,7 +279,7 @@ def _message(v: dict) -> Message:
             members.append(_member(m["metric"], m))
         except SchemaInvalid as e:
             rejected.append((m["metric"], e.check, _missing_reason(e.check, m)))
-    return Message(edge, device, birth, bd_seq, seq, publish, received, definition, tuple(members), tuple(rejected), number)
+    return Message(edge, device, birth, bd_seq, seq, publish, received, definition, tuple(members), tuple(rejected), number, kind)
 
 
 def _nullable_int(obj: dict, field: str):
@@ -325,6 +330,14 @@ def parse(topic: str, value):
 
 
 # --- identities and digests -----------------------------------------------------------------------------------------------
+
+
+def telemetry_time(m: Message) -> int | None:
+    """The event time a message advances: its largest member ``sourceTs``. A joining record advances none: its times are those of events
+    that may arrive hours late, and an intake record's is Muninn's clock."""
+    if m.record_kind is not None:
+        return None
+    return max((x.sourceTs for x in m.members if x.sourceTs is not None), default=None)
 
 
 def sample_id(m: Message, metric: str) -> dict:

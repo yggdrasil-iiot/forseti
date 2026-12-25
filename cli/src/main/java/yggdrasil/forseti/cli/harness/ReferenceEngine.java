@@ -32,6 +32,7 @@ import yggdrasil.forseti.core.release.HeadVerifier;
 import yggdrasil.forseti.core.release.ReleaseReader;
 import yggdrasil.forseti.core.release.Refusal;
 import yggdrasil.forseti.core.rules.RuleSet;
+import yggdrasil.forseti.core.stage1.JoiningDevices;
 import yggdrasil.forseti.core.stage1.QuarantineRecord;
 import yggdrasil.forseti.core.stage1.Routing;
 import yggdrasil.forseti.core.stage1.Stage1;
@@ -150,6 +151,9 @@ public final class ReferenceEngine {
             r.evidence.forEach((k, v) -> ev.set(k, Json.JSON.valueToTree(v)));
             throw new Refused(r.reason, ev);
         }
+        JoiningDevices joining;
+        try { joining = JoiningDevices.of(original.manifest().get("joiningDefinitions"), rules); }
+        catch (IllegalArgumentException e) { throw new Refused("joining-definitions", Json.object().put("detail", e.getMessage())); }
         if (!rules.rulesDigest().equals(g.rulesDigest()))
             throw new Refused("generation-rules-mismatch", Json.putSafe(Json.object(), "generation", g.generation())
                 .put("registered", g.rulesDigest()).put("loaded", rules.rulesDigest()));
@@ -222,7 +226,7 @@ public final class ReferenceEngine {
         // the wrong-rules-pin control: the rows' envelope pins name another release's attribution rule; the run record keeps the true pins
         Pins stamped = controls.wrongRulesPin() ? wrongRulesPin(pins, mappings, head) : pins;
         Stage1 stage1 = new Stage1(rules, controls, causeKind);
-        Routing router = new Routing(rules);
+        Routing router = new Routing(rules, joining);
         PartitionClock clock = o.w1Form() == W1Form.MIN_OVER_PARTITIONS ? new PartitionClock(subscribed.get(InputParser.MESSAGES)) : null;
         Map<String, StationTask> tasks = new LinkedHashMap<>();
         for (String s : stations) tasks.put(s, new StationTask(stage1, g.generation(), s, routing.partitionOf(s), oo, stamped, initEvidence(o.state(), g.generation()),

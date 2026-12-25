@@ -87,7 +87,7 @@ public final class Stage1 {
             List<Inputs.Member> members = new ArrayList<>();
             for (Inputs.Member x : m.members()) members.add(new Inputs.Member(x.metric(), x.value(), x.uaStatusCode(), x.quality(), x.sourceTs() == null ? null : sequence, x.serverTs()));
             return new Inputs.InputRecord(r.origin(), r.key(), r.rawValue(), r.value(), new Inputs.ProcessMessage(m.edge(), m.device(), m.birthPublishTs(), m.bdSeq(), m.seq(), m.publishTs(), m.bridgeReceivedAt(),
-                m.definitionSha256(), List.copyOf(members), m.rejectedMembers(), m.number()), r.payloadDigest());
+                m.definitionSha256(), List.copyOf(members), m.rejectedMembers(), m.number(), m.recordKind()), r.payloadDigest());
         }
         if (p instanceof Inputs.OccupancyEvent o) {
             ObjectNode v = ((ObjectNode) r.value()).deepCopy();

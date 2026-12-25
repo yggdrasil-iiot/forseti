@@ -24,12 +24,14 @@ public record Disposition(Key key, Body body, long revision) implements JournalF
 
     public enum Reason {
         ACCEPTED("accepted", Kind.ACCEPTED), LATE_AFTER_SETTLEMENT("late-after-settlement", Kind.ACCEPTED),
+        OUTSIDE_SAMPLE_RULES("outside-sample-rules", Kind.ACCEPTED),
         IDENTICAL_REDELIVERY("identical-redelivery", Kind.DUPLICATE), SUPERSEDED("superseded", Kind.DUPLICATE),
         IDENTITY_CONFLICT("identity-conflict", Kind.CONFLICT), MEASUREMENT_CONFLICT("measurement-conflict", Kind.CONFLICT),
         CORRECTION_CONFLICT("correction-conflict", Kind.CONFLICT),
         SCHEMA_INVALID("schema-invalid", Kind.REJECTED), UNKNOWN_DEVICE("unknown-device", Kind.REJECTED), UNKNOWN_READPOINT("unknown-readpoint", Kind.REJECTED),
         DEFINITION_MISMATCH("definition-mismatch", Kind.REJECTED), OUTSIDE_INCIDENT_SCOPE("outside-incident-scope", Kind.REJECTED),
         STATION_CHANGE("station-change", Kind.REJECTED), NO_SOURCE_TIMESTAMP("no-source-timestamp", Kind.REJECTED),
+        NOT_UNDERSTOOD("not-understood", Kind.REJECTED),
         BEYOND_HORIZON("beyond-horizon", Kind.REPLAY_REQUIRED), CORRECTION_BEYOND_HORIZON("correction-beyond-horizon", Kind.REPLAY_REQUIRED);
         private final String wire;
         private final Kind kind;

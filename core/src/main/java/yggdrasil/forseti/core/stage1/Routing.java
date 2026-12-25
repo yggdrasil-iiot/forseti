@@ -17,7 +17,8 @@ import yggdrasil.forseti.core.rules.RuleSet;
 public final class Routing {
     public sealed interface Outcome permits Routed, Rejected {}
     public record Routed(String station, Inputs.InputRecord record) implements Outcome {}
-    /** The disposition body and part of a rejected input; the adapter adds the key's generation and origin. {@code numberStation} is
+    /** The disposition body and part of an input judged at the door: a refused one, or one of a joining device ({@link JoiningDevices}),
+     *  which is {@code accepted outside-sample-rules} when it is sound and still goes to no station; the adapter adds the key's generation and origin. {@code numberStation} is
      *  non-null for a numbered message refused only because no member has a source time: the adapter also gives the record to that
      *  station, where its sample number counts as delivered (S12) and nothing else happens. */
     public record Rejected(Inputs.InputRecord record, String part, Disposition.Body body, String numberStation) implements Outcome {
@@ -27,8 +28,13 @@ public final class Routing {
     private final RuleSet rules;
     private final JsonNode definitions;
     private final Set<String> equipment;
+    private final JoiningDevices joining;
 
-    public Routing(RuleSet rules) {
+    /** Without any joining device: every joining record is {@code rejected unknown-device}. */
+    public Routing(RuleSet rules) { this(rules, JoiningDevices.NONE); }
+
+    public Routing(RuleSet rules, JoiningDevices joining) {
+        this.joining = joining;
         this.rules = rules;
         this.definitions = rules.pins().get("definitions");
         this.equipment = rules.members().equipment();
@@ -50,6 +56,7 @@ public final class Routing {
         if (read.rejected()) return reject(r, Disposition.Part.MESSAGE, NullNode.getInstance(), Disposition.Reason.SCHEMA_INVALID, read.check());
         Inputs.ProcessMessage m = (Inputs.ProcessMessage) r.parsed();
         ObjectNode id = Ids.messageId(m);
+        if (m.recordKind() != null || joining.contains(m.device())) return joining(r, m, id);
         Optional<String> station = stationOf(m.device());
         if (station.isEmpty()) return reject(r, Disposition.Part.MESSAGE, id, Disposition.Reason.UNKNOWN_DEVICE, null);
         JsonNode def = definitions.path(m.device()).path("sha256");
@@ -62,10 +69,22 @@ public final class Routing {
         return new Routed(station.get(), r);
     }
 
+    private Outcome joining(Inputs.InputRecord r, Inputs.ProcessMessage m, ObjectNode id) {
+        if (!joining.contains(m.device())) return reject(r, Disposition.Part.MESSAGE, id, Disposition.Reason.UNKNOWN_DEVICE, null);
+        if (!definitions.path(m.device()).path("sha256").asText().equals(m.definitionSha256()))
+            return reject(r, Disposition.Part.MESSAGE, id, Disposition.Reason.DEFINITION_MISMATCH, null);
+        JoiningDevices.Verdict v = joining.judge(m.device(), r.value());
+        Rejected x = reject(r, Disposition.Part.MESSAGE, id, v.reason(), null);
+        x.body().refs().setAll(v.refs());
+        return x;
+    }
+
     private Outcome session(InputParser.Read read) {
         Inputs.InputRecord r = read.record();
         if (read.rejected()) return reject(r, Disposition.Part.EVENT, NullNode.getInstance(), Disposition.Reason.SCHEMA_INVALID, read.check());
         Inputs.SessionEvent s = (Inputs.SessionEvent) r.parsed();
+        // a clue about the transport of joining records; it is no gap in any sampling
+        if (joining.contains(s.device())) return reject(r, Disposition.Part.EVENT, Ids.sessionEventId(s), Disposition.Reason.OUTSIDE_SAMPLE_RULES, null);
         Optional<String> station = stationOf(s.device());
         if (station.isEmpty()) return reject(r, Disposition.Part.EVENT, Ids.sessionEventId(s), Disposition.Reason.UNKNOWN_DEVICE, null);
         return new Routed(station.get(), r);

@@ -20,7 +20,7 @@ import bisect
 import math
 from dataclasses import dataclass, field
 
-from forseti_oracle import canon, inputs
+from forseti_oracle import canon, inputs, joining
 from forseti_oracle.inputs import MESSAGES, OCCUPANCY, SESSIONS
 from forseti_oracle.rules import ACTIVITY, IDENTITY_PRESENT, IDENTITY_UNIT, IDENTITY_VISIT, MEASUREMENT, RuleSet, station_of
 
@@ -98,8 +98,7 @@ def event_time(d: Delivery):
     if v is None:
         return None
     if d.topic == MESSAGES:
-        ts = [m.sourceTs for m in v.members if m.sourceTs is not None]
-        return max(ts) if ts else None
+        return inputs.telemetry_time(v)
     if d.topic == SESSIONS:
         return session_time(v)
     if d.topic == OCCUPANCY:
@@ -567,7 +566,7 @@ class Result:
 
 
 class Stage1:
-    def __init__(self, rs: RuleSet, definitions: dict, lenient: bool = False):
+    def __init__(self, rs: RuleSet, definitions: dict, lenient: bool = False, joining_definitions: dict | None = None):
         self.rs = rs
         self.definitions = dict(definitions)
         self.rules_digest = rs.rules_digest(definitions)
@@ -585,6 +584,7 @@ class Stage1:
         self.namespace = a["identity"].get("namespace")
         self.by_metric = {(m.equipment_path, m.metric): m for m in rs.members.values()}
         self.catalog = {m.equipment_path for m in rs.members.values()}
+        self.joining = joining.definitions_of(joining_definitions, self.definitions, self.catalog)
         self.identity_entries = {e["equipmentPath"]: e for e in a["identity"].get("members", [])}
 
     # -- S1 ------------------------------------------------------------------------------------------------------------------
@@ -636,6 +636,9 @@ class Stage1:
                     disps.append(Disposition(d, SESSIONS, ident or d.origin, "event", "rejected", "schema-invalid", _refs(d, r.check)))
                     continue
                 s = r.parsed
+                if s.device in self.joining:   # a clue about the transport of joining records, no gap in any sampling
+                    disps.append(Disposition(d, SESSIONS, ident, "event", "accepted", "outside-sample-rules", _refs(d)))
+                    continue
                 if not self.known_device(s.device):
                     disps.append(Disposition(d, SESSIONS, ident, "event", "rejected", "unknown-device", _refs(d)))
                     continue
@@ -658,6 +661,9 @@ class Stage1:
                     disps.append(Disposition(d, MESSAGES, ident or d.origin, "message", "rejected", "schema-invalid", _refs(d, r.check)))
                     continue
                 m = r.parsed
+                if m.record_kind is not None or m.device in self.joining:
+                    disps.append(self._joining(d, m, ident))
+                    continue
                 if not self.known_device(m.device):
                     disps.append(Disposition(d, MESSAGES, ident, "message", "rejected", "unknown-device", _refs(d)))
                     continue
@@ -834,6 +840,21 @@ class Stage1:
                 work[key_text(v.ref)] = body
             visits_out[station] = vs
         return Result(work, rows, disps, visits_out, quarantine, digests)
+
+    def of_joining_device(self, d: Delivery) -> bool:
+        """Whether the reject collector judges ``d`` because its device sends joining records; a starved station never holds it back."""
+        return d.topic in (MESSAGES, SESSIONS) and d.read.parsed is not None and d.read.parsed.device in self.joining
+
+    def _joining(self, d: Delivery, m: inputs.Message, ident: dict) -> Disposition:
+        """A joining record is judged by itself and leaves: no sample, no number (S12), no event time, no session."""
+        refs = {}
+        if m.device not in self.joining:
+            reason = "unknown-device"
+        elif m.definitionSha256 != self.definitions[m.device]["sha256"]:
+            reason = "definition-mismatch"
+        else:
+            reason, refs = joining.judge(d.read.value, self.joining[m.device])
+        return Disposition(d, MESSAGES, ident, "message", "accepted" if reason == "outside-sample-rules" else "rejected", reason, {**_refs(d), **refs})
 
     # -- occupancy sweep -------------------------------------------------------------------------------------------------------
 

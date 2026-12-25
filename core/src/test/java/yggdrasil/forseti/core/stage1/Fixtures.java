@@ -51,6 +51,9 @@ final class Fixtures {
         return plcNoCheck;
     }
 
+    /** line2 with other pinned definitions. */
+    static RuleSet line2(JsonNode definitions) { return load(TestKeys.copy("registry", tmp("registry-pins")), "line2", "1.0.0", definitions, TestKeys.fixtureKeys()); }
+
     private static RuleSet load(Path mappings, TrustedKeys keys) { return load(mappings, "line2", "1.0.0", DEFINITIONS, keys); }
 
     private static RuleSet load(Path mappings, String stream, String ruleVersion, JsonNode definitions, TrustedKeys keys) {

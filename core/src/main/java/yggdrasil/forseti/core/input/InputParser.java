@@ -157,6 +157,8 @@ public final class InputParser {
         Long received = optionalInteger(v, "bridgeReceivedAt", "bridgeReceivedAt", 0, Json.MAX_SAFE);
         String definition = text(v, "definitionSha256");
         Inputs.SampleNumber number = number(v);
+        String recordKind = null;
+        if (v.hasNonNull("recordKind")) { recordKind = text(v, "recordKind"); text(v, "group"); }   // a joining record names its group too
         JsonNode ms = v.get("members");
         if (ms == null || !ms.isArray()) throw new Rejected("members");
         Set<String> seen = new HashSet<>();
@@ -170,7 +172,7 @@ public final class InputParser {
             try { members.add(member(metric, m)); }
             catch (Rejected r) { rejected.add(new Inputs.MemberRejection(metric, r.check(), missingReason(r, m))); }
         }
-        return new Inputs.ProcessMessage(edge, device, birth, bdSeq, seq, publishTs, received, definition, List.copyOf(members), List.copyOf(rejected), number);
+        return new Inputs.ProcessMessage(edge, device, birth, bdSeq, seq, publishTs, received, definition, List.copyOf(members), List.copyOf(rejected), number, recordKind);
     }
 
     /** The Q-wire v2 sample number: {@code sampleStream} and {@code sampleSeq} together or neither (absent or null: a v1 message). */

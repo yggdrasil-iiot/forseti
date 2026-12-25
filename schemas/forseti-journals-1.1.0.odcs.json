@@ -3,7 +3,7 @@
  "kind": "DataContract",
  "id": "forseti-journals",
  "name": "Forseti output journals",
- "version": "1.0.0",
+ "version": "1.1.0",
  "status": "active",
  "description": {
   "purpose": "The output of forseti: which unit was at which station with which evidence, and which units an incident may have affected.",
@@ -4499,6 +4499,9 @@
            "value": "late-after-settlement"
           },
           {
+           "value": "outside-sample-rules"
+          },
+          {
            "value": "identical-redelivery"
           },
           {
@@ -4533,6 +4536,9 @@
           },
           {
            "value": "no-source-timestamp"
+          },
+          {
+           "value": "not-understood"
           },
           {
            "value": "beyond-horizon"
@@ -4602,6 +4608,21 @@
            "name": "check",
            "logicalType": "string",
            "description": "The check or field that failed."
+          },
+          {
+           "name": "recordKind",
+           "logicalType": "string",
+           "description": "The record_kind of a joining record (Q-wire event v2), as received."
+          },
+          {
+           "name": "entry",
+           "logicalType": "string",
+           "description": "The Intake/Entry of an intake-coverage record, as received."
+          },
+          {
+           "name": "intakeReason",
+           "logicalType": "string",
+           "description": "The Intake/Reason of a lost or rejected entry, as received."
           },
           {
            "name": "digestRule",
@@ -4958,6 +4979,9 @@
            "value": "late-after-settlement"
           },
           {
+           "value": "outside-sample-rules"
+          },
+          {
            "value": "identical-redelivery"
           },
           {
@@ -4992,6 +5016,9 @@
           },
           {
            "value": "no-source-timestamp"
+          },
+          {
+           "value": "not-understood"
           },
           {
            "value": "beyond-horizon"
@@ -5061,6 +5088,21 @@
            "name": "check",
            "logicalType": "string",
            "description": "The check or field that failed."
+          },
+          {
+           "name": "recordKind",
+           "logicalType": "string",
+           "description": "The record_kind of a joining record (Q-wire event v2), as received."
+          },
+          {
+           "name": "entry",
+           "logicalType": "string",
+           "description": "The Intake/Entry of an intake-coverage record, as received."
+          },
+          {
+           "name": "intakeReason",
+           "logicalType": "string",
+           "description": "The Intake/Reason of a lost or rejected entry, as received."
           },
           {
            "name": "digestRule",

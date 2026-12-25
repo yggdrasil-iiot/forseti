@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from forseti_oracle import canon, rules, stage1, stage2
-from forseti_oracle.inputs import MESSAGES
+from forseti_oracle.inputs import MESSAGES, telemetry_time
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "fixtures"
@@ -97,9 +97,9 @@ class Driver:
         self.pending.append(d)
         if topic == MESSAGES and d.read.parsed is not None:
             s = stage1.station_of(self.rs.stations, d.read.parsed.device)
-            ts = [m.sourceTs for m in d.read.parsed.members if m.sourceTs is not None]
-            if s is not None and ts:
-                self.largest[s] = max(self.largest.get(s, ts[0]), max(ts))
+            ts = telemetry_time(d.read.parsed)
+            if s is not None and ts is not None:
+                self.largest[s] = max(self.largest.get(s, ts), ts)
         return d
 
     def message(self, device, ts, members, seq=None):

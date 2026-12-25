@@ -334,7 +334,7 @@
     {
       "id": "FL-LINEAGE",
       "pr": 6,
-      "description": "Flink, over every execution of every shard: spec 338: the run's OpenLineage events are START and COMPLETE under the run ID of its rows (START and FAIL for every abandoned attempt); COMPLETE names every output topic with the SHA-256 of its dumped files and of the ODCS contract schemas/forseti-journals-1.0.0.odcs.json, and every dumped record keeps that contract"
+      "description": "Flink, over every execution of every shard: spec 338: the run's OpenLineage events are START and COMPLETE under the run ID of its rows (START and FAIL for every abandoned attempt); COMPLETE names every output topic with the SHA-256 of its dumped files and of the ODCS contract schemas/forseti-journals-1.1.0.odcs.json, and every dumped record keeps that contract"
     }
   ]
 }

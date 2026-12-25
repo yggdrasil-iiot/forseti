@@ -34,7 +34,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from forseti_oracle import canon, cuts, fold, recording, rules, stage1, stage2
+from forseti_oracle import canon, cuts, fold, joining, recording, rules, stage1, stage2
 
 
 def _pair(text: str) -> tuple[str, str]:
@@ -208,8 +208,13 @@ def _run(a, out, err, acks) -> int:
     if unknown:
         print(json.dumps({"refusal": "cut-ids", "evidence": {"unknown": unknown}}, sort_keys=True), file=err)
         return 1
-    definitions = canon.loads(Path(a.definitions).read_text(encoding="utf-8"))["definitions"]
-    s1 = stage1.Stage1(rs, definitions, lenient=a.lenient)
+    manifest = canon.loads(Path(a.definitions).read_text(encoding="utf-8"))
+    definitions = manifest["definitions"]
+    try:
+        s1 = stage1.Stage1(rs, definitions, lenient=a.lenient, joining_definitions=manifest.get("joiningDefinitions"))
+    except joining.BadDefinition as e:
+        print(json.dumps({"refusal": "joining-definitions", "evidence": {"detail": str(e)}}, sort_keys=True), file=err)
+        return 1
     s2 = stage2.Stage2(rs, s1.rules_digest, rec.manifest.get("evidenceRange", {}))
     subscribed = dict(a.subscribe) if a.subscribe else None
     every = cuts.deliveries(rec, history, subscribed=subscribed)
@@ -231,7 +236,7 @@ def _run(a, out, err, acks) -> int:
             # a station the cut log does not list at this cut (a starved station, or one whose cut was merged into a later progress) is
             # frozen at the last cut it completed: the inputs routed to it after that cut and its later W1 are not yet applied
             frozen = completed.frozen(c.index)
-            ds = [d for d in every if d.cut <= c.index and not completed.held(d, frozen, rs.stations)]
+            ds = [d for d in every if d.cut <= c.index and (s1.of_joining_device(d) or not completed.held(d, frozen, rs.stations))]
             listed = {s: completed.last(s, c.index) for s in rs.stations}
             w1 = {s: by_index[i].per_station[s].w1 for s, i in listed.items() if i is not None}
             r1 = s1.evaluate([d for d in ds if d.topic != "quality.incidents"], admission, w1)
