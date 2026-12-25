@@ -26,6 +26,7 @@ import yggdrasil.forseti.core.release.HeadVerifier;
 import yggdrasil.forseti.core.release.Refusal;
 import yggdrasil.forseti.core.release.ReleaseReader;
 import yggdrasil.forseti.core.rules.RuleSet;
+import yggdrasil.forseti.core.stage1.JoiningDevices;
 import yggdrasil.forseti.core.stage1.Routing;
 import yggdrasil.forseti.core.stage1.Stage1;
 import yggdrasil.forseti.core.stage2.SetCoverage;
@@ -91,7 +92,7 @@ public final class JobSettings implements Serializable {
   // --- the job main: from the harness's job spec to the settings --------------------------------------------------------------
 
   /** The settings of the job the harness's {@code spec} describes: {@code {stage, bootstrap, prefix, topics?, generation, mappings,
-   *  definitions, routing, evidenceRanges, runId, artifactSha256, evidenceDir, checkpointDir, transactionTimeoutMs, negativeControl, causeKind,
+   *  definitions, joiningDefinitions?, routing, evidenceRanges, runId, artifactSha256, evidenceDir, checkpointDir, transactionTimeoutMs, negativeControl, causeKind,
    *  launch}}.
    *  The spec carries no recording path: the definitions, the routing manifest and the evidence ranges come in the spec itself
    *  (reviewer decision 3 of 2026-11-18), so nothing here opens the recording directory. {@code topics}, when present, names the run
@@ -172,6 +173,10 @@ public final class JobSettings implements Serializable {
     n.put("routingDigest", routing.routingDigest());
     n.set("routing", routing.node());
     n.set("definitions", definitions);
+    if (spec.has("joiningDefinitions")) {
+      JoiningDevices.of(spec.get("joiningDefinitions"), rules);   // an unusable one stops the job here, not on a TaskManager
+      n.set("joiningDefinitions", spec.get("joiningDefinitions"));
+    }
     n.put("mappings", mappings.toAbsolutePath().toString());
     n.set("releaseEvidence", g.releaseEvidence());
     n.put("rulesDigest", g.rulesDigest());
@@ -270,7 +275,7 @@ public final class JobSettings implements Serializable {
       String cause = n.path("causeKind").asText(Envelope.ONLINE);
       this.stage1 = new Stage1(rules, controls, cause);
       this.stage2 = new Stage2(rules, controls, cause);
-      this.router = new Routing(rules);
+      this.router = new Routing(rules, JoiningDevices.of(n.get("joiningDefinitions"), rules));
       this.outOfOrdernessMs = rules.attribution().outOfOrdernessMs();
       Map<String, List<Integer>> stage1Subscribed = new LinkedHashMap<>();
       for (String t : EngineContract.STAGE1_TOPICS) stage1Subscribed.put(t, s.subscribed(t));

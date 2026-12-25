@@ -514,6 +514,7 @@ final class FlinkRun {
     Json.putSafe(spec, "generation", generation);
     spec.put("mappings", mappings.toAbsolutePath().toString());
     spec.set("definitions", rec.manifest().path("definitions"));
+    if (rec.manifest().has("joiningDefinitions")) spec.set("joiningDefinitions", rec.manifest().get("joiningDefinitions"));
     spec.set("routing", rec.routing().node());
     ObjectNode er = spec.putObject("evidenceRanges");
     rec.evidenceRange().forEach((d, r) -> er.putArray(d).add(r.from()).add(r.to()));

@@ -1,0 +1,6053 @@
+{
+ "apiVersion": "v3.2.0",
+ "kind": "DataContract",
+ "id": "forseti-journals",
+ "name": "Forseti output journals",
+ "version": "1.1.0",
+ "status": "active",
+ "description": {
+  "purpose": "The output of forseti: which unit was at which station with which evidence, and which units an incident may have affected.",
+  "usage": "Read with isolation.level=read_committed. Fold by key: the highest revision is current, and a delete record removes its key. Skip progress records. envelope.pins.job.runId names the OpenLineage run that wrote the row.",
+  "limitations": "Decision support only: no row releases, holds or commands anything. Each run writes the topics below under a prefix of its own."
+ },
+ "servers": [
+  {
+   "server": "journals",
+   "type": "kafka",
+   "host": "localhost:9092",
+   "format": "json",
+   "description": "Placeholder address: the broker and the topic prefix belong to a run and are in its OpenLineage event."
+  }
+ ],
+ "schema": [
+  {
+   "name": "forseti.work-records",
+   "physicalName": "forseti.work-records",
+   "logicalType": "object",
+   "physicalType": "topic",
+   "description": "One verdict per unit visit at a station. The highest revision of a key is current.",
+   "dataGranularityDescription": "One record per revision of a visit.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.work-records"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "row"
+    }
+   ],
+   "properties": [
+    {
+     "name": "key",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record key: the visit.",
+     "logicalTypeOptions": {
+      "required": [
+       "mode"
+      ]
+     },
+     "properties": [
+      {
+       "name": "mode",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "occupancy-join"
+        },
+        {
+         "value": "plc-stamped"
+        }
+       ],
+       "primaryKey": true,
+       "primaryKeyPosition": 1
+      },
+      {
+       "name": "source",
+       "logicalType": "string",
+       "primaryKey": true,
+       "primaryKeyPosition": 2
+      },
+      {
+       "name": "arrivalEventId",
+       "logicalType": "string",
+       "primaryKey": true,
+       "primaryKeyPosition": 3
+      },
+      {
+       "name": "namespace",
+       "logicalType": "string",
+       "primaryKey": true,
+       "primaryKeyPosition": 4
+      },
+      {
+       "name": "station",
+       "logicalType": "string",
+       "primaryKey": true,
+       "primaryKeyPosition": 5
+      },
+      {
+       "name": "visitId",
+       "logicalType": "string",
+       "primaryKey": true,
+       "primaryKeyPosition": 6
+      }
+     ]
+    },
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value.",
+     "logicalTypeOptions": {
+      "required": [
+       "body",
+       "bodyDigest",
+       "envelope"
+      ]
+     },
+     "properties": [
+      {
+       "name": "body",
+       "logicalType": "object",
+       "required": true,
+       "description": "The verdict.",
+       "logicalTypeOptions": {
+        "required": [
+         "unitId",
+         "readPoint",
+         "visitSeq",
+         "status",
+         "insufficiencyReasons",
+         "interval",
+         "members",
+         "equipmentEvidence",
+         "samplesDigest",
+         "coverage",
+         "attributionMode",
+         "rulesDigest"
+        ]
+       },
+       "properties": [
+        {
+         "name": "unitId",
+         "logicalType": "string",
+         "required": true
+        },
+        {
+         "name": "readPoint",
+         "logicalType": "string",
+         "required": true,
+         "description": "The station."
+        },
+        {
+         "name": "visitSeq",
+         "logicalType": "integer",
+         "description": "Null under plc-stamped.",
+         "logicalTypeOptions": {
+          "minimum": 0,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "status",
+         "logicalType": "string",
+         "required": true,
+         "description": "complete means that no evidence of loss or gap was found, not proof that nothing was lost.",
+         "enum": [
+          {
+           "value": "provisional"
+          },
+          {
+           "value": "complete"
+          },
+          {
+           "value": "insufficient"
+          },
+          {
+           "value": "retracted"
+          }
+         ]
+        },
+        {
+         "name": "retraction",
+         "logicalType": "object",
+         "description": "Only when status is retracted.",
+         "logicalTypeOptions": {
+          "required": [
+           "reason",
+           "errorReason"
+          ]
+         },
+         "properties": [
+          {
+           "name": "reason",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "error-declaration"
+            },
+            {
+             "value": "input-conflict"
+            },
+            {
+             "value": "overlap"
+            }
+           ]
+          },
+          {
+           "name": "errorReason",
+           "logicalType": "string",
+           "description": "A CBV error reason URN."
+          }
+         ]
+        },
+        {
+         "name": "insufficiencyReasons",
+         "logicalType": "array",
+         "required": true,
+         "description": "Sorted, without repeats.",
+         "items": {
+          "logicalType": "string",
+          "required": true,
+          "enum": [
+           {
+            "value": "session-gap"
+           },
+           {
+            "value": "session-ambiguous"
+           },
+           {
+            "value": "missing-departure"
+           },
+           {
+            "value": "missing-visit-close"
+           },
+           {
+            "value": "missing-periods"
+           },
+           {
+            "value": "bad-share-exceeded"
+           },
+           {
+            "value": "no-observed-periods"
+           },
+           {
+            "value": "unknown-activity"
+           },
+           {
+            "value": "correction-conflict"
+           },
+           {
+            "value": "inconsistent-visit-boundary"
+           },
+           {
+            "value": "unwitnessed-visit-start"
+           }
+          ]
+         }
+        },
+        {
+         "name": "interval",
+         "logicalType": "object",
+         "required": true,
+         "logicalTypeOptions": {
+          "required": [
+           "enter",
+           "leave",
+           "attributionEnd"
+          ]
+         },
+         "properties": [
+          {
+           "name": "enter",
+           "logicalType": "integer",
+           "required": true,
+           "description": "Epoch milliseconds, UTC.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "leave",
+           "logicalType": "integer",
+           "description": "Epoch milliseconds, UTC. Null while open.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "attributionEnd",
+           "logicalType": "integer",
+           "description": "Epoch milliseconds, UTC.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "members",
+         "logicalType": "array",
+         "required": true,
+         "description": "One entry per required measurement member.",
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "mappingId",
+            "metric",
+            "equipmentPath",
+            "valueType",
+            "observedPeriods",
+            "missingPeriods",
+            "badSlots",
+            "count",
+            "last"
+           ]
+          },
+          "properties": [
+           {
+            "name": "mappingId",
+            "logicalType": "string",
+            "required": true
+           },
+           {
+            "name": "metric",
+            "logicalType": "string",
+            "required": true
+           },
+           {
+            "name": "equipmentPath",
+            "logicalType": "string",
+            "required": true
+           },
+           {
+            "name": "valueType",
+            "logicalType": "string",
+            "required": true,
+            "enum": [
+             {
+              "value": "Double"
+             },
+             {
+              "value": "Boolean"
+             },
+             {
+              "value": "String"
+             }
+            ]
+           },
+           {
+            "name": "observedPeriods",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 0,
+             "format": "i64"
+            }
+           },
+           {
+            "name": "missingPeriods",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 0,
+             "format": "i64"
+            }
+           },
+           {
+            "name": "badSlots",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 0,
+             "format": "i64"
+            }
+           },
+           {
+            "name": "count",
+            "logicalType": "integer",
+            "required": true,
+            "description": "Observations of accepted quality.",
+            "logicalTypeOptions": {
+             "minimum": 0,
+             "format": "i64"
+            }
+           },
+           {
+            "name": "min",
+            "logicalType": "number",
+            "description": "Double only."
+           },
+           {
+            "name": "max",
+            "logicalType": "number",
+            "description": "Double only."
+           },
+           {
+            "name": "trueCount",
+            "logicalType": "integer",
+            "description": "Boolean only.",
+            "logicalTypeOptions": {
+             "minimum": 0,
+             "format": "i64"
+            }
+           },
+           {
+            "name": "distinctCount",
+            "logicalType": "integer",
+            "description": "String only.",
+            "logicalTypeOptions": {
+             "minimum": 0,
+             "format": "i64"
+            }
+           },
+           {
+            "name": "last",
+            "physicalType": "number, boolean or string",
+            "description": "The latest accepted value, of the type valueType names; null when count is 0."
+           }
+          ]
+         }
+        },
+        {
+         "name": "equipmentEvidence",
+         "logicalType": "array",
+         "required": true,
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "equipmentPath",
+            "memberRefs",
+            "activityIntervals",
+            "inactiveIntervals",
+            "coverage",
+            "samplesDigest"
+           ]
+          },
+          "properties": [
+           {
+            "name": "equipmentPath",
+            "logicalType": "string",
+            "required": true
+           },
+           {
+            "name": "memberRefs",
+            "logicalType": "array",
+            "required": true,
+            "description": "mappingId of each member that contributed.",
+            "items": {
+             "logicalType": "string",
+             "required": true
+            }
+           },
+           {
+            "name": "activityIntervals",
+            "logicalType": "array",
+            "required": true,
+            "description": "Active. Half-open [from, to) pairs in epoch milliseconds.",
+            "items": {
+             "logicalType": "array",
+             "required": true,
+             "items": {
+              "logicalType": "integer",
+              "required": true,
+              "logicalTypeOptions": {
+               "format": "i64"
+              }
+             }
+            }
+           },
+           {
+            "name": "inactiveIntervals",
+            "logicalType": "array",
+            "required": true,
+            "description": "Inactive. Half-open [from, to) pairs in epoch milliseconds.",
+            "items": {
+             "logicalType": "array",
+             "required": true,
+             "items": {
+              "logicalType": "integer",
+              "required": true,
+              "logicalTypeOptions": {
+               "format": "i64"
+              }
+             }
+            }
+           },
+           {
+            "name": "coverage",
+            "logicalType": "object",
+            "required": true,
+            "logicalTypeOptions": {
+             "required": [
+              "observedPeriods",
+              "missingPeriods",
+              "badSlots",
+              "unknownActivityPeriods",
+              "sessionGaps",
+              "status"
+             ]
+            },
+            "properties": [
+             {
+              "name": "observedPeriods",
+              "logicalType": "integer",
+              "required": true,
+              "logicalTypeOptions": {
+               "minimum": 0,
+               "format": "i64"
+              }
+             },
+             {
+              "name": "missingPeriods",
+              "logicalType": "integer",
+              "required": true,
+              "logicalTypeOptions": {
+               "minimum": 0,
+               "format": "i64"
+              }
+             },
+             {
+              "name": "badSlots",
+              "logicalType": "integer",
+              "required": true,
+              "logicalTypeOptions": {
+               "minimum": 0,
+               "format": "i64"
+              }
+             },
+             {
+              "name": "unknownActivityPeriods",
+              "logicalType": "integer",
+              "required": true,
+              "logicalTypeOptions": {
+               "minimum": 0,
+               "format": "i64"
+              }
+             },
+             {
+              "name": "sessionGaps",
+              "logicalType": "integer",
+              "required": true,
+              "logicalTypeOptions": {
+               "minimum": 0,
+               "format": "i64"
+              }
+             },
+             {
+              "name": "status",
+              "logicalType": "string",
+              "required": true,
+              "enum": [
+               {
+                "value": "complete"
+               },
+               {
+                "value": "incomplete"
+               },
+               {
+                "value": "unknown"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "name": "samplesDigest",
+            "logicalType": "string",
+            "required": true,
+            "description": "SHA-256, lowercase hexadecimal.",
+            "logicalTypeOptions": {
+             "pattern": "^[0-9a-f]{64}$"
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "samplesDigest",
+         "logicalType": "string",
+         "required": true,
+         "description": "SHA-256 of the sorted observations the verdict used.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        },
+        {
+         "name": "coverage",
+         "logicalType": "object",
+         "required": true,
+         "logicalTypeOptions": {
+          "required": [
+           "expectedPeriodMs",
+           "observedPeriods",
+           "missingPeriods",
+           "badSlots",
+           "sessionGaps"
+          ]
+         },
+         "properties": [
+          {
+           "name": "expectedPeriodMs",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 1,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "observedPeriods",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "missingPeriods",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "badSlots",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "sessionGaps",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "attributionMode",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "occupancy-join"
+          },
+          {
+           "value": "plc-stamped"
+          }
+         ]
+        },
+        {
+         "name": "rulesDigest",
+         "logicalType": "string",
+         "required": true,
+         "description": "SHA-256, lowercase hexadecimal.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        }
+       ]
+      },
+      {
+       "name": "bodyDigest",
+       "logicalType": "string",
+       "required": true,
+       "description": "SHA-256 of the RFC 8785 bytes of body.",
+       "logicalTypeOptions": {
+        "pattern": "^[0-9a-f]{64}$"
+       }
+      },
+      {
+       "name": "envelope",
+       "logicalType": "object",
+       "required": true,
+       "description": "Diagnostics and provenance; not covered by bodyDigest.",
+       "logicalTypeOptions": {
+        "required": [
+         "evaluationGeneration",
+         "revision",
+         "supersedesDigest",
+         "cause",
+         "eventTimeAt",
+         "trigger",
+         "basisRevisions",
+         "pins"
+        ]
+       },
+       "properties": [
+        {
+         "name": "evaluationGeneration",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "revision",
+         "logicalType": "integer",
+         "required": true,
+         "description": "Grows by one per change of the row.",
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "supersedesDigest",
+         "logicalType": "string",
+         "description": "bodyDigest of the revision this one replaces; null for the first.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        },
+        {
+         "name": "cause",
+         "logicalType": "object",
+         "required": true,
+         "description": "Diagnostic: what caused the row.",
+         "logicalTypeOptions": {
+          "required": [
+           "kind"
+          ]
+         },
+         "properties": [
+          {
+           "name": "kind",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "input"
+            },
+            {
+             "value": "timer"
+            },
+            {
+             "value": "replayed"
+            }
+           ]
+          },
+          {
+           "name": "inputKind",
+           "logicalType": "string"
+          },
+          {
+           "name": "identity",
+           "logicalType": "object",
+           "description": "The input that caused the row.",
+           "properties": [
+            {
+             "name": "edge",
+             "logicalType": "string"
+            },
+            {
+             "name": "device",
+             "logicalType": "string"
+            },
+            {
+             "name": "metric",
+             "logicalType": "string"
+            },
+            {
+             "name": "birthPublishTs",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "bdSeq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "seq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "publishTs",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "kind",
+             "logicalType": "string",
+             "description": "Session events only."
+            },
+            {
+             "name": "atSeq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "rawPublishTs",
+             "logicalType": "integer",
+             "description": "A death without a birth only.",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "payloadDigest",
+             "logicalType": "string",
+             "description": "A death without a birth only.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            },
+            {
+             "name": "source",
+             "logicalType": "string"
+            },
+            {
+             "name": "eventId",
+             "logicalType": "string"
+            },
+            {
+             "name": "incidentId",
+             "logicalType": "string"
+            },
+            {
+             "name": "revision",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "mode",
+             "logicalType": "string",
+             "description": "A visit reference only."
+            },
+            {
+             "name": "arrivalEventId",
+             "logicalType": "string"
+            },
+            {
+             "name": "namespace",
+             "logicalType": "string"
+            },
+            {
+             "name": "station",
+             "logicalType": "string"
+            },
+            {
+             "name": "visitId",
+             "logicalType": "string"
+            },
+            {
+             "name": "deadline",
+             "logicalType": "integer",
+             "description": "A replayed timer only.",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            }
+           ]
+          },
+          {
+           "name": "deadline",
+           "logicalType": "integer",
+           "description": "A timer only.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "eventTimeAt",
+         "logicalType": "integer",
+         "description": "Diagnostic: the engine's own event-time progress.",
+         "logicalTypeOptions": {
+          "format": "i64"
+         }
+        },
+        {
+         "name": "trigger",
+         "logicalType": "object",
+         "description": "The input record that triggered the row; null for a timer.",
+         "logicalTypeOptions": {
+          "required": [
+           "topic",
+           "partition",
+           "offset"
+          ]
+         },
+         "properties": [
+          {
+           "name": "topic",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "partition",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "offset",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "basisRevisions",
+         "logicalType": "array",
+         "required": true,
+         "description": "The work record revisions an assessment was made from.",
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "visitRef",
+            "revision"
+           ]
+          },
+          "properties": [
+           {
+            "name": "visitRef",
+            "logicalType": "object",
+            "required": true,
+            "description": "The visit: {mode, source, arrivalEventId} under occupancy-join, {mode, namespace, station, visitId} under plc-stamped.",
+            "logicalTypeOptions": {
+             "required": [
+              "mode"
+             ]
+            },
+            "properties": [
+             {
+              "name": "mode",
+              "logicalType": "string",
+              "required": true,
+              "enum": [
+               {
+                "value": "occupancy-join"
+               },
+               {
+                "value": "plc-stamped"
+               }
+              ]
+             },
+             {
+              "name": "source",
+              "logicalType": "string"
+             },
+             {
+              "name": "arrivalEventId",
+              "logicalType": "string"
+             },
+             {
+              "name": "namespace",
+              "logicalType": "string"
+             },
+             {
+              "name": "station",
+              "logicalType": "string"
+             },
+             {
+              "name": "visitId",
+              "logicalType": "string"
+             }
+            ]
+           },
+           {
+            "name": "revision",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 1,
+             "format": "i64"
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "pins",
+         "logicalType": "object",
+         "required": true,
+         "description": "What the row was judged with.",
+         "logicalTypeOptions": {
+          "required": [
+           "rules",
+           "hierarchy",
+           "bindings",
+           "definitions",
+           "job"
+          ]
+         },
+         "properties": [
+          {
+           "name": "rules",
+           "logicalType": "map",
+           "required": true,
+           "description": "The rules by role.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "id",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "id",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "hierarchy",
+           "logicalType": "object",
+           "required": true,
+           "logicalTypeOptions": {
+            "required": [
+             "id",
+             "version",
+             "sha256"
+            ]
+           },
+           "properties": [
+            {
+             "name": "id",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "version",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "sha256",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            }
+           ]
+          },
+          {
+           "name": "bindings",
+           "logicalType": "map",
+           "required": true,
+           "description": "The bindings by role.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "id",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "id",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "definitions",
+           "logicalType": "map",
+           "required": true,
+           "description": "The governed definition of each device, by device path.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "templateRef",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "templateRef",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "job",
+           "logicalType": "object",
+           "required": true,
+           "logicalTypeOptions": {
+            "required": [
+             "engine",
+             "engineVersion",
+             "artifactSha256",
+             "runId",
+             "timestampSource",
+             "idleness",
+             "routingDigest"
+            ]
+           },
+           "properties": [
+            {
+             "name": "engine",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "engineVersion",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "artifactSha256",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            },
+            {
+             "name": "runId",
+             "logicalType": "string",
+             "required": true,
+             "description": "The run ID of the OpenLineage events of the run that wrote the row.",
+             "logicalTypeOptions": {
+              "format": "uuid"
+             }
+            },
+            {
+             "name": "timestampSource",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "idleness",
+             "physicalType": "any JSON value",
+             "required": true,
+             "description": "As the engine states it; off in a gate run."
+            },
+            {
+             "name": "routingDigest",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.samples",
+   "physicalName": "forseti.samples",
+   "logicalType": "object",
+   "physicalType": "topic",
+   "description": "The current state of every sample that carries a valid identity.",
+   "dataGranularityDescription": "One record per revision of a sample.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.samples"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "row"
+    }
+   ],
+   "properties": [
+    {
+     "name": "key",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record key.",
+     "logicalTypeOptions": {
+      "required": [
+       "edge",
+       "device",
+       "metric",
+       "birthPublishTs",
+       "bdSeq",
+       "seq",
+       "publishTs"
+      ]
+     },
+     "properties": [
+      {
+       "name": "edge",
+       "logicalType": "string",
+       "required": true,
+       "primaryKey": true,
+       "primaryKeyPosition": 1
+      },
+      {
+       "name": "device",
+       "logicalType": "string",
+       "required": true,
+       "primaryKey": true,
+       "primaryKeyPosition": 2
+      },
+      {
+       "name": "metric",
+       "logicalType": "string",
+       "required": true,
+       "primaryKey": true,
+       "primaryKeyPosition": 3
+      },
+      {
+       "name": "birthPublishTs",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 4
+      },
+      {
+       "name": "bdSeq",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 5
+      },
+      {
+       "name": "seq",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 6
+      },
+      {
+       "name": "publishTs",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 7
+      }
+     ]
+    },
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value.",
+     "logicalTypeOptions": {
+      "required": [
+       "body",
+       "bodyDigest",
+       "envelope"
+      ]
+     },
+     "properties": [
+      {
+       "name": "body",
+       "logicalType": "object",
+       "required": true,
+       "logicalTypeOptions": {
+        "required": [
+         "sourceTs",
+         "state",
+         "reason",
+         "active",
+         "attributedTo"
+        ]
+       },
+       "properties": [
+        {
+         "name": "sourceTs",
+         "logicalType": "integer",
+         "description": "Epoch milliseconds, UTC. OPC UA source timestamp.",
+         "logicalTypeOptions": {
+          "minimum": 0,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "state",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "unattributed"
+          },
+          {
+           "value": "attributed"
+          },
+          {
+           "value": "replay-required"
+          },
+          {
+           "value": "quarantined"
+          }
+         ]
+        },
+        {
+         "name": "reason",
+         "logicalType": "string",
+         "enum": [
+          {
+           "value": "no-occupancy"
+          },
+          {
+           "value": "ambiguous"
+          },
+          {
+           "value": "bad-quality"
+          },
+          {
+           "value": "non-finite"
+          },
+          {
+           "value": "no-source-timestamp"
+          },
+          {
+           "value": "outside-session"
+          },
+          {
+           "value": "session-ambiguous"
+          },
+          {
+           "value": "identity-mismatch"
+          },
+          {
+           "value": "incoherent-snapshot"
+          },
+          {
+           "value": "measurement-conflict"
+          },
+          {
+           "value": "beyond-horizon"
+          }
+         ]
+        },
+        {
+         "name": "active",
+         "physicalType": "boolean or string",
+         "required": true,
+         "description": "The activity member of the sample's equipment in the same message: true, false or \"unknown\"."
+        },
+        {
+         "name": "attributedTo",
+         "logicalType": "object",
+         "description": "The visit when attributed, else null.",
+         "logicalTypeOptions": {
+          "required": [
+           "mode"
+          ]
+         },
+         "properties": [
+          {
+           "name": "mode",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "occupancy-join"
+            },
+            {
+             "value": "plc-stamped"
+            }
+           ]
+          },
+          {
+           "name": "source",
+           "logicalType": "string"
+          },
+          {
+           "name": "arrivalEventId",
+           "logicalType": "string"
+          },
+          {
+           "name": "namespace",
+           "logicalType": "string"
+          },
+          {
+           "name": "station",
+           "logicalType": "string"
+          },
+          {
+           "name": "visitId",
+           "logicalType": "string"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "name": "bodyDigest",
+       "logicalType": "string",
+       "required": true,
+       "description": "SHA-256 of the RFC 8785 bytes of body.",
+       "logicalTypeOptions": {
+        "pattern": "^[0-9a-f]{64}$"
+       }
+      },
+      {
+       "name": "envelope",
+       "logicalType": "object",
+       "required": true,
+       "description": "Diagnostics and provenance; not covered by bodyDigest.",
+       "logicalTypeOptions": {
+        "required": [
+         "evaluationGeneration",
+         "revision",
+         "supersedesDigest",
+         "cause",
+         "eventTimeAt",
+         "trigger",
+         "basisRevisions",
+         "pins"
+        ]
+       },
+       "properties": [
+        {
+         "name": "evaluationGeneration",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "revision",
+         "logicalType": "integer",
+         "required": true,
+         "description": "Grows by one per change of the row.",
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "supersedesDigest",
+         "logicalType": "string",
+         "description": "bodyDigest of the revision this one replaces; null for the first.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        },
+        {
+         "name": "cause",
+         "logicalType": "object",
+         "required": true,
+         "description": "Diagnostic: what caused the row.",
+         "logicalTypeOptions": {
+          "required": [
+           "kind"
+          ]
+         },
+         "properties": [
+          {
+           "name": "kind",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "input"
+            },
+            {
+             "value": "timer"
+            },
+            {
+             "value": "replayed"
+            }
+           ]
+          },
+          {
+           "name": "inputKind",
+           "logicalType": "string"
+          },
+          {
+           "name": "identity",
+           "logicalType": "object",
+           "description": "The input that caused the row.",
+           "properties": [
+            {
+             "name": "edge",
+             "logicalType": "string"
+            },
+            {
+             "name": "device",
+             "logicalType": "string"
+            },
+            {
+             "name": "metric",
+             "logicalType": "string"
+            },
+            {
+             "name": "birthPublishTs",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "bdSeq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "seq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "publishTs",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "kind",
+             "logicalType": "string",
+             "description": "Session events only."
+            },
+            {
+             "name": "atSeq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "rawPublishTs",
+             "logicalType": "integer",
+             "description": "A death without a birth only.",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "payloadDigest",
+             "logicalType": "string",
+             "description": "A death without a birth only.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            },
+            {
+             "name": "source",
+             "logicalType": "string"
+            },
+            {
+             "name": "eventId",
+             "logicalType": "string"
+            },
+            {
+             "name": "incidentId",
+             "logicalType": "string"
+            },
+            {
+             "name": "revision",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "mode",
+             "logicalType": "string",
+             "description": "A visit reference only."
+            },
+            {
+             "name": "arrivalEventId",
+             "logicalType": "string"
+            },
+            {
+             "name": "namespace",
+             "logicalType": "string"
+            },
+            {
+             "name": "station",
+             "logicalType": "string"
+            },
+            {
+             "name": "visitId",
+             "logicalType": "string"
+            },
+            {
+             "name": "deadline",
+             "logicalType": "integer",
+             "description": "A replayed timer only.",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            }
+           ]
+          },
+          {
+           "name": "deadline",
+           "logicalType": "integer",
+           "description": "A timer only.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "eventTimeAt",
+         "logicalType": "integer",
+         "description": "Diagnostic: the engine's own event-time progress.",
+         "logicalTypeOptions": {
+          "format": "i64"
+         }
+        },
+        {
+         "name": "trigger",
+         "logicalType": "object",
+         "description": "The input record that triggered the row; null for a timer.",
+         "logicalTypeOptions": {
+          "required": [
+           "topic",
+           "partition",
+           "offset"
+          ]
+         },
+         "properties": [
+          {
+           "name": "topic",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "partition",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "offset",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "basisRevisions",
+         "logicalType": "array",
+         "required": true,
+         "description": "The work record revisions an assessment was made from.",
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "visitRef",
+            "revision"
+           ]
+          },
+          "properties": [
+           {
+            "name": "visitRef",
+            "logicalType": "object",
+            "required": true,
+            "description": "The visit: {mode, source, arrivalEventId} under occupancy-join, {mode, namespace, station, visitId} under plc-stamped.",
+            "logicalTypeOptions": {
+             "required": [
+              "mode"
+             ]
+            },
+            "properties": [
+             {
+              "name": "mode",
+              "logicalType": "string",
+              "required": true,
+              "enum": [
+               {
+                "value": "occupancy-join"
+               },
+               {
+                "value": "plc-stamped"
+               }
+              ]
+             },
+             {
+              "name": "source",
+              "logicalType": "string"
+             },
+             {
+              "name": "arrivalEventId",
+              "logicalType": "string"
+             },
+             {
+              "name": "namespace",
+              "logicalType": "string"
+             },
+             {
+              "name": "station",
+              "logicalType": "string"
+             },
+             {
+              "name": "visitId",
+              "logicalType": "string"
+             }
+            ]
+           },
+           {
+            "name": "revision",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 1,
+             "format": "i64"
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "pins",
+         "logicalType": "object",
+         "required": true,
+         "description": "What the row was judged with.",
+         "logicalTypeOptions": {
+          "required": [
+           "rules",
+           "hierarchy",
+           "bindings",
+           "definitions",
+           "job"
+          ]
+         },
+         "properties": [
+          {
+           "name": "rules",
+           "logicalType": "map",
+           "required": true,
+           "description": "The rules by role.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "id",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "id",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "hierarchy",
+           "logicalType": "object",
+           "required": true,
+           "logicalTypeOptions": {
+            "required": [
+             "id",
+             "version",
+             "sha256"
+            ]
+           },
+           "properties": [
+            {
+             "name": "id",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "version",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "sha256",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            }
+           ]
+          },
+          {
+           "name": "bindings",
+           "logicalType": "map",
+           "required": true,
+           "description": "The bindings by role.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "id",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "id",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "definitions",
+           "logicalType": "map",
+           "required": true,
+           "description": "The governed definition of each device, by device path.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "templateRef",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "templateRef",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "job",
+           "logicalType": "object",
+           "required": true,
+           "logicalTypeOptions": {
+            "required": [
+             "engine",
+             "engineVersion",
+             "artifactSha256",
+             "runId",
+             "timestampSource",
+             "idleness",
+             "routingDigest"
+            ]
+           },
+           "properties": [
+            {
+             "name": "engine",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "engineVersion",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "artifactSha256",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            },
+            {
+             "name": "runId",
+             "logicalType": "string",
+             "required": true,
+             "description": "The run ID of the OpenLineage events of the run that wrote the row.",
+             "logicalTypeOptions": {
+              "format": "uuid"
+             }
+            },
+            {
+             "name": "timestampSource",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "idleness",
+             "physicalType": "any JSON value",
+             "required": true,
+             "description": "As the engine states it; off in a gate run."
+            },
+            {
+             "name": "routingDigest",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.affected",
+   "physicalName": "forseti.affected",
+   "logicalType": "object",
+   "physicalType": "topic",
+   "description": "One impact assessment per incident and unit. not-affected-within-scope is not a quality release.",
+   "dataGranularityDescription": "One record per revision of an assessment.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.affected"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "row"
+    }
+   ],
+   "properties": [
+    {
+     "name": "key",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record key.",
+     "logicalTypeOptions": {
+      "required": [
+       "source",
+       "incidentId",
+       "unitId"
+      ]
+     },
+     "properties": [
+      {
+       "name": "source",
+       "logicalType": "string",
+       "required": true,
+       "primaryKey": true,
+       "primaryKeyPosition": 1
+      },
+      {
+       "name": "incidentId",
+       "logicalType": "string",
+       "required": true,
+       "primaryKey": true,
+       "primaryKeyPosition": 2
+      },
+      {
+       "name": "unitId",
+       "logicalType": "string",
+       "required": true,
+       "primaryKey": true,
+       "primaryKeyPosition": 3
+      }
+     ]
+    },
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value.",
+     "logicalTypeOptions": {
+      "required": [
+       "body",
+       "bodyDigest",
+       "envelope"
+      ]
+     },
+     "properties": [
+      {
+       "name": "body",
+       "logicalType": "object",
+       "required": true,
+       "logicalTypeOptions": {
+        "required": [
+         "status",
+         "reason",
+         "incident",
+         "basis",
+         "evidenceWarnings",
+         "rulesDigest"
+        ]
+       },
+       "properties": [
+        {
+         "name": "status",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "affected-candidate"
+          },
+          {
+           "value": "not-affected-within-scope"
+          },
+          {
+           "value": "insufficient-evidence"
+          }
+         ]
+        },
+        {
+         "name": "reason",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "incident-withdrawn"
+          },
+          {
+           "value": "equipment-activity"
+          },
+          {
+           "value": "station-visit"
+          },
+          {
+           "value": "no-equipment-activity"
+          },
+          {
+           "value": "interval-narrowed"
+          },
+          {
+           "value": "basis-provisional"
+          },
+          {
+           "value": "basis-insufficient"
+          },
+          {
+           "value": "basis-retracted-error-declaration"
+          },
+          {
+           "value": "basis-retracted-input-conflict"
+          },
+          {
+           "value": "basis-retracted-overlap"
+          },
+          {
+           "value": "correction-conflict"
+          }
+         ]
+        },
+        {
+         "name": "incident",
+         "logicalType": "object",
+         "required": true,
+         "description": "The incident revision judged.",
+         "logicalTypeOptions": {
+          "required": [
+           "incidentId",
+           "revision",
+           "stationRef",
+           "equipmentRef",
+           "kind",
+           "detectedAt",
+           "revisionEventTime",
+           "suspectFrom",
+           "suspectTo",
+           "status",
+           "evidenceRef",
+           "source"
+          ]
+         },
+         "properties": [
+          {
+           "name": "incidentId",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "revision",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 1,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "stationRef",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "equipmentRef",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "kind",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "tool-check-failed"
+            },
+            {
+             "value": "gauge-drift"
+            }
+           ]
+          },
+          {
+           "name": "detectedAt",
+           "logicalType": "integer",
+           "required": true,
+           "description": "Epoch milliseconds, UTC.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "revisionEventTime",
+           "logicalType": "integer",
+           "required": true,
+           "description": "Epoch milliseconds, UTC.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "suspectFrom",
+           "logicalType": "integer",
+           "required": true,
+           "description": "Epoch milliseconds, UTC.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "suspectTo",
+           "logicalType": "integer",
+           "description": "Epoch milliseconds, UTC. Null while open.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "status",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "open"
+            },
+            {
+             "value": "closed"
+            },
+            {
+             "value": "withdrawn"
+            }
+           ]
+          },
+          {
+           "name": "evidenceRef",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "source",
+           "logicalType": "string",
+           "required": true
+          }
+         ]
+        },
+        {
+         "name": "basis",
+         "logicalType": "array",
+         "required": true,
+         "description": "The work records the assessment rests on.",
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "visitRef",
+            "bodyDigest"
+           ]
+          },
+          "properties": [
+           {
+            "name": "visitRef",
+            "logicalType": "object",
+            "required": true,
+            "description": "The visit: {mode, source, arrivalEventId} under occupancy-join, {mode, namespace, station, visitId} under plc-stamped.",
+            "logicalTypeOptions": {
+             "required": [
+              "mode"
+             ]
+            },
+            "properties": [
+             {
+              "name": "mode",
+              "logicalType": "string",
+              "required": true,
+              "enum": [
+               {
+                "value": "occupancy-join"
+               },
+               {
+                "value": "plc-stamped"
+               }
+              ]
+             },
+             {
+              "name": "source",
+              "logicalType": "string"
+             },
+             {
+              "name": "arrivalEventId",
+              "logicalType": "string"
+             },
+             {
+              "name": "namespace",
+              "logicalType": "string"
+             },
+             {
+              "name": "station",
+              "logicalType": "string"
+             },
+             {
+              "name": "visitId",
+              "logicalType": "string"
+             }
+            ]
+           },
+           {
+            "name": "bodyDigest",
+            "logicalType": "string",
+            "required": true,
+            "description": "SHA-256, lowercase hexadecimal.",
+            "logicalTypeOptions": {
+             "pattern": "^[0-9a-f]{64}$"
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "evidenceWarnings",
+         "logicalType": "array",
+         "required": true,
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "visitRef",
+            "insufficiencyReasons"
+           ]
+          },
+          "properties": [
+           {
+            "name": "visitRef",
+            "logicalType": "object",
+            "required": true,
+            "description": "The visit: {mode, source, arrivalEventId} under occupancy-join, {mode, namespace, station, visitId} under plc-stamped.",
+            "logicalTypeOptions": {
+             "required": [
+              "mode"
+             ]
+            },
+            "properties": [
+             {
+              "name": "mode",
+              "logicalType": "string",
+              "required": true,
+              "enum": [
+               {
+                "value": "occupancy-join"
+               },
+               {
+                "value": "plc-stamped"
+               }
+              ]
+             },
+             {
+              "name": "source",
+              "logicalType": "string"
+             },
+             {
+              "name": "arrivalEventId",
+              "logicalType": "string"
+             },
+             {
+              "name": "namespace",
+              "logicalType": "string"
+             },
+             {
+              "name": "station",
+              "logicalType": "string"
+             },
+             {
+              "name": "visitId",
+              "logicalType": "string"
+             }
+            ]
+           },
+           {
+            "name": "insufficiencyReasons",
+            "logicalType": "array",
+            "required": true,
+            "description": "Sorted, without repeats.",
+            "items": {
+             "logicalType": "string",
+             "required": true,
+             "enum": [
+              {
+               "value": "session-gap"
+              },
+              {
+               "value": "session-ambiguous"
+              },
+              {
+               "value": "missing-departure"
+              },
+              {
+               "value": "missing-visit-close"
+              },
+              {
+               "value": "missing-periods"
+              },
+              {
+               "value": "bad-share-exceeded"
+              },
+              {
+               "value": "no-observed-periods"
+              },
+              {
+               "value": "unknown-activity"
+              },
+              {
+               "value": "correction-conflict"
+              },
+              {
+               "value": "inconsistent-visit-boundary"
+              },
+              {
+               "value": "unwitnessed-visit-start"
+              }
+             ]
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "rulesDigest",
+         "logicalType": "string",
+         "required": true,
+         "description": "SHA-256, lowercase hexadecimal.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        }
+       ]
+      },
+      {
+       "name": "bodyDigest",
+       "logicalType": "string",
+       "required": true,
+       "description": "SHA-256 of the RFC 8785 bytes of body.",
+       "logicalTypeOptions": {
+        "pattern": "^[0-9a-f]{64}$"
+       }
+      },
+      {
+       "name": "envelope",
+       "logicalType": "object",
+       "required": true,
+       "description": "Diagnostics and provenance; not covered by bodyDigest.",
+       "logicalTypeOptions": {
+        "required": [
+         "evaluationGeneration",
+         "revision",
+         "supersedesDigest",
+         "cause",
+         "eventTimeAt",
+         "trigger",
+         "basisRevisions",
+         "pins"
+        ]
+       },
+       "properties": [
+        {
+         "name": "evaluationGeneration",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "revision",
+         "logicalType": "integer",
+         "required": true,
+         "description": "Grows by one per change of the row.",
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "supersedesDigest",
+         "logicalType": "string",
+         "description": "bodyDigest of the revision this one replaces; null for the first.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        },
+        {
+         "name": "cause",
+         "logicalType": "object",
+         "required": true,
+         "description": "Diagnostic: what caused the row.",
+         "logicalTypeOptions": {
+          "required": [
+           "kind"
+          ]
+         },
+         "properties": [
+          {
+           "name": "kind",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "input"
+            },
+            {
+             "value": "timer"
+            },
+            {
+             "value": "replayed"
+            }
+           ]
+          },
+          {
+           "name": "inputKind",
+           "logicalType": "string"
+          },
+          {
+           "name": "identity",
+           "logicalType": "object",
+           "description": "The input that caused the row.",
+           "properties": [
+            {
+             "name": "edge",
+             "logicalType": "string"
+            },
+            {
+             "name": "device",
+             "logicalType": "string"
+            },
+            {
+             "name": "metric",
+             "logicalType": "string"
+            },
+            {
+             "name": "birthPublishTs",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "bdSeq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "seq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "publishTs",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "kind",
+             "logicalType": "string",
+             "description": "Session events only."
+            },
+            {
+             "name": "atSeq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "rawPublishTs",
+             "logicalType": "integer",
+             "description": "A death without a birth only.",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "payloadDigest",
+             "logicalType": "string",
+             "description": "A death without a birth only.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            },
+            {
+             "name": "source",
+             "logicalType": "string"
+            },
+            {
+             "name": "eventId",
+             "logicalType": "string"
+            },
+            {
+             "name": "incidentId",
+             "logicalType": "string"
+            },
+            {
+             "name": "revision",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "mode",
+             "logicalType": "string",
+             "description": "A visit reference only."
+            },
+            {
+             "name": "arrivalEventId",
+             "logicalType": "string"
+            },
+            {
+             "name": "namespace",
+             "logicalType": "string"
+            },
+            {
+             "name": "station",
+             "logicalType": "string"
+            },
+            {
+             "name": "visitId",
+             "logicalType": "string"
+            },
+            {
+             "name": "deadline",
+             "logicalType": "integer",
+             "description": "A replayed timer only.",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            }
+           ]
+          },
+          {
+           "name": "deadline",
+           "logicalType": "integer",
+           "description": "A timer only.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "eventTimeAt",
+         "logicalType": "integer",
+         "description": "Diagnostic: the engine's own event-time progress.",
+         "logicalTypeOptions": {
+          "format": "i64"
+         }
+        },
+        {
+         "name": "trigger",
+         "logicalType": "object",
+         "description": "The input record that triggered the row; null for a timer.",
+         "logicalTypeOptions": {
+          "required": [
+           "topic",
+           "partition",
+           "offset"
+          ]
+         },
+         "properties": [
+          {
+           "name": "topic",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "partition",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "offset",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "basisRevisions",
+         "logicalType": "array",
+         "required": true,
+         "description": "The work record revisions an assessment was made from.",
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "visitRef",
+            "revision"
+           ]
+          },
+          "properties": [
+           {
+            "name": "visitRef",
+            "logicalType": "object",
+            "required": true,
+            "description": "The visit: {mode, source, arrivalEventId} under occupancy-join, {mode, namespace, station, visitId} under plc-stamped.",
+            "logicalTypeOptions": {
+             "required": [
+              "mode"
+             ]
+            },
+            "properties": [
+             {
+              "name": "mode",
+              "logicalType": "string",
+              "required": true,
+              "enum": [
+               {
+                "value": "occupancy-join"
+               },
+               {
+                "value": "plc-stamped"
+               }
+              ]
+             },
+             {
+              "name": "source",
+              "logicalType": "string"
+             },
+             {
+              "name": "arrivalEventId",
+              "logicalType": "string"
+             },
+             {
+              "name": "namespace",
+              "logicalType": "string"
+             },
+             {
+              "name": "station",
+              "logicalType": "string"
+             },
+             {
+              "name": "visitId",
+              "logicalType": "string"
+             }
+            ]
+           },
+           {
+            "name": "revision",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 1,
+             "format": "i64"
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "pins",
+         "logicalType": "object",
+         "required": true,
+         "description": "What the row was judged with.",
+         "logicalTypeOptions": {
+          "required": [
+           "rules",
+           "hierarchy",
+           "bindings",
+           "definitions",
+           "job"
+          ]
+         },
+         "properties": [
+          {
+           "name": "rules",
+           "logicalType": "map",
+           "required": true,
+           "description": "The rules by role.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "id",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "id",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "hierarchy",
+           "logicalType": "object",
+           "required": true,
+           "logicalTypeOptions": {
+            "required": [
+             "id",
+             "version",
+             "sha256"
+            ]
+           },
+           "properties": [
+            {
+             "name": "id",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "version",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "sha256",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            }
+           ]
+          },
+          {
+           "name": "bindings",
+           "logicalType": "map",
+           "required": true,
+           "description": "The bindings by role.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "id",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "id",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "definitions",
+           "logicalType": "map",
+           "required": true,
+           "description": "The governed definition of each device, by device path.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "templateRef",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "templateRef",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "job",
+           "logicalType": "object",
+           "required": true,
+           "logicalTypeOptions": {
+            "required": [
+             "engine",
+             "engineVersion",
+             "artifactSha256",
+             "runId",
+             "timestampSource",
+             "idleness",
+             "routingDigest"
+            ]
+           },
+           "properties": [
+            {
+             "name": "engine",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "engineVersion",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "artifactSha256",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            },
+            {
+             "name": "runId",
+             "logicalType": "string",
+             "required": true,
+             "description": "The run ID of the OpenLineage events of the run that wrote the row.",
+             "logicalTypeOptions": {
+              "format": "uuid"
+             }
+            },
+            {
+             "name": "timestampSource",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "idleness",
+             "physicalType": "any JSON value",
+             "required": true,
+             "description": "As the engine states it; off in a gate run."
+            },
+            {
+             "name": "routingDigest",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.affected-sets",
+   "physicalName": "forseti.affected-sets",
+   "logicalType": "object",
+   "physicalType": "topic",
+   "description": "The affected units of one incident with how completely they are known.",
+   "dataGranularityDescription": "One record per revision of a set.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.affected-sets"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "row"
+    }
+   ],
+   "properties": [
+    {
+     "name": "key",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record key.",
+     "logicalTypeOptions": {
+      "required": [
+       "source",
+       "incidentId"
+      ]
+     },
+     "properties": [
+      {
+       "name": "source",
+       "logicalType": "string",
+       "required": true,
+       "primaryKey": true,
+       "primaryKeyPosition": 1
+      },
+      {
+       "name": "incidentId",
+       "logicalType": "string",
+       "required": true,
+       "primaryKey": true,
+       "primaryKeyPosition": 2
+      }
+     ]
+    },
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value.",
+     "logicalTypeOptions": {
+      "required": [
+       "body",
+       "bodyDigest",
+       "envelope"
+      ]
+     },
+     "properties": [
+      {
+       "name": "body",
+       "logicalType": "object",
+       "required": true,
+       "logicalTypeOptions": {
+        "required": [
+         "incident",
+         "units",
+         "resolution",
+         "coverage"
+        ]
+       },
+       "properties": [
+        {
+         "name": "incident",
+         "logicalType": "object",
+         "required": true,
+         "description": "The incident revision judged.",
+         "logicalTypeOptions": {
+          "required": [
+           "incidentId",
+           "revision",
+           "stationRef",
+           "equipmentRef",
+           "kind",
+           "detectedAt",
+           "revisionEventTime",
+           "suspectFrom",
+           "suspectTo",
+           "status",
+           "evidenceRef",
+           "source"
+          ]
+         },
+         "properties": [
+          {
+           "name": "incidentId",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "revision",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 1,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "stationRef",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "equipmentRef",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "kind",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "tool-check-failed"
+            },
+            {
+             "value": "gauge-drift"
+            }
+           ]
+          },
+          {
+           "name": "detectedAt",
+           "logicalType": "integer",
+           "required": true,
+           "description": "Epoch milliseconds, UTC.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "revisionEventTime",
+           "logicalType": "integer",
+           "required": true,
+           "description": "Epoch milliseconds, UTC.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "suspectFrom",
+           "logicalType": "integer",
+           "required": true,
+           "description": "Epoch milliseconds, UTC.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "suspectTo",
+           "logicalType": "integer",
+           "description": "Epoch milliseconds, UTC. Null while open.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "status",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "open"
+            },
+            {
+             "value": "closed"
+            },
+            {
+             "value": "withdrawn"
+            }
+           ]
+          },
+          {
+           "name": "evidenceRef",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "source",
+           "logicalType": "string",
+           "required": true
+          }
+         ]
+        },
+        {
+         "name": "units",
+         "logicalType": "array",
+         "required": true,
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "unitId",
+            "status",
+            "reason",
+            "bodyDigest"
+           ]
+          },
+          "properties": [
+           {
+            "name": "unitId",
+            "logicalType": "string",
+            "required": true
+           },
+           {
+            "name": "status",
+            "logicalType": "string",
+            "required": true,
+            "enum": [
+             {
+              "value": "affected-candidate"
+             },
+             {
+              "value": "not-affected-within-scope"
+             },
+             {
+              "value": "insufficient-evidence"
+             }
+            ]
+           },
+           {
+            "name": "reason",
+            "logicalType": "string",
+            "required": true,
+            "enum": [
+             {
+              "value": "incident-withdrawn"
+             },
+             {
+              "value": "equipment-activity"
+             },
+             {
+              "value": "station-visit"
+             },
+             {
+              "value": "no-equipment-activity"
+             },
+             {
+              "value": "interval-narrowed"
+             },
+             {
+              "value": "basis-provisional"
+             },
+             {
+              "value": "basis-insufficient"
+             },
+             {
+              "value": "basis-retracted-error-declaration"
+             },
+             {
+              "value": "basis-retracted-input-conflict"
+             },
+             {
+              "value": "basis-retracted-overlap"
+             },
+             {
+              "value": "correction-conflict"
+             }
+            ]
+           },
+           {
+            "name": "bodyDigest",
+            "logicalType": "string",
+            "required": true,
+            "description": "SHA-256, lowercase hexadecimal.",
+            "logicalTypeOptions": {
+             "pattern": "^[0-9a-f]{64}$"
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "resolution",
+         "logicalType": "string",
+         "enum": [
+          {
+           "value": "withdrawn"
+          }
+         ]
+        },
+        {
+         "name": "coverage",
+         "logicalType": "object",
+         "required": true,
+         "logicalTypeOptions": {
+          "required": [
+           "status",
+           "unattributedActivityPeriods",
+           "unknownActivityPeriods",
+           "provisionalUnits",
+           "insufficientUnits",
+           "sessionGapOverlaps",
+           "open",
+           "settled",
+           "beyondRetention",
+           "retentionGap"
+          ]
+         },
+         "properties": [
+          {
+           "name": "status",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "complete"
+            },
+            {
+             "value": "incomplete"
+            },
+            {
+             "value": "unknown"
+            }
+           ]
+          },
+          {
+           "name": "unattributedActivityPeriods",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "unknownActivityPeriods",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "provisionalUnits",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "insufficientUnits",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "sessionGapOverlaps",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "open",
+           "logicalType": "boolean",
+           "required": true
+          },
+          {
+           "name": "settled",
+           "logicalType": "boolean",
+           "required": true
+          },
+          {
+           "name": "beyondRetention",
+           "logicalType": "boolean",
+           "required": true
+          },
+          {
+           "name": "retentionGap",
+           "logicalType": "boolean",
+           "required": true
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "name": "bodyDigest",
+       "logicalType": "string",
+       "required": true,
+       "description": "SHA-256 of the RFC 8785 bytes of body.",
+       "logicalTypeOptions": {
+        "pattern": "^[0-9a-f]{64}$"
+       }
+      },
+      {
+       "name": "envelope",
+       "logicalType": "object",
+       "required": true,
+       "description": "Diagnostics and provenance; not covered by bodyDigest.",
+       "logicalTypeOptions": {
+        "required": [
+         "evaluationGeneration",
+         "revision",
+         "supersedesDigest",
+         "cause",
+         "eventTimeAt",
+         "trigger",
+         "basisRevisions",
+         "pins"
+        ]
+       },
+       "properties": [
+        {
+         "name": "evaluationGeneration",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "revision",
+         "logicalType": "integer",
+         "required": true,
+         "description": "Grows by one per change of the row.",
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "supersedesDigest",
+         "logicalType": "string",
+         "description": "bodyDigest of the revision this one replaces; null for the first.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        },
+        {
+         "name": "cause",
+         "logicalType": "object",
+         "required": true,
+         "description": "Diagnostic: what caused the row.",
+         "logicalTypeOptions": {
+          "required": [
+           "kind"
+          ]
+         },
+         "properties": [
+          {
+           "name": "kind",
+           "logicalType": "string",
+           "required": true,
+           "enum": [
+            {
+             "value": "input"
+            },
+            {
+             "value": "timer"
+            },
+            {
+             "value": "replayed"
+            }
+           ]
+          },
+          {
+           "name": "inputKind",
+           "logicalType": "string"
+          },
+          {
+           "name": "identity",
+           "logicalType": "object",
+           "description": "The input that caused the row.",
+           "properties": [
+            {
+             "name": "edge",
+             "logicalType": "string"
+            },
+            {
+             "name": "device",
+             "logicalType": "string"
+            },
+            {
+             "name": "metric",
+             "logicalType": "string"
+            },
+            {
+             "name": "birthPublishTs",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "bdSeq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "seq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "publishTs",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "kind",
+             "logicalType": "string",
+             "description": "Session events only."
+            },
+            {
+             "name": "atSeq",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "rawPublishTs",
+             "logicalType": "integer",
+             "description": "A death without a birth only.",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "payloadDigest",
+             "logicalType": "string",
+             "description": "A death without a birth only.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            },
+            {
+             "name": "source",
+             "logicalType": "string"
+            },
+            {
+             "name": "eventId",
+             "logicalType": "string"
+            },
+            {
+             "name": "incidentId",
+             "logicalType": "string"
+            },
+            {
+             "name": "revision",
+             "logicalType": "integer",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "mode",
+             "logicalType": "string",
+             "description": "A visit reference only."
+            },
+            {
+             "name": "arrivalEventId",
+             "logicalType": "string"
+            },
+            {
+             "name": "namespace",
+             "logicalType": "string"
+            },
+            {
+             "name": "station",
+             "logicalType": "string"
+            },
+            {
+             "name": "visitId",
+             "logicalType": "string"
+            },
+            {
+             "name": "deadline",
+             "logicalType": "integer",
+             "description": "A replayed timer only.",
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            }
+           ]
+          },
+          {
+           "name": "deadline",
+           "logicalType": "integer",
+           "description": "A timer only.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "eventTimeAt",
+         "logicalType": "integer",
+         "description": "Diagnostic: the engine's own event-time progress.",
+         "logicalTypeOptions": {
+          "format": "i64"
+         }
+        },
+        {
+         "name": "trigger",
+         "logicalType": "object",
+         "description": "The input record that triggered the row; null for a timer.",
+         "logicalTypeOptions": {
+          "required": [
+           "topic",
+           "partition",
+           "offset"
+          ]
+         },
+         "properties": [
+          {
+           "name": "topic",
+           "logicalType": "string",
+           "required": true
+          },
+          {
+           "name": "partition",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "offset",
+           "logicalType": "integer",
+           "required": true,
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "basisRevisions",
+         "logicalType": "array",
+         "required": true,
+         "description": "The work record revisions an assessment was made from.",
+         "items": {
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "visitRef",
+            "revision"
+           ]
+          },
+          "properties": [
+           {
+            "name": "visitRef",
+            "logicalType": "object",
+            "required": true,
+            "description": "The visit: {mode, source, arrivalEventId} under occupancy-join, {mode, namespace, station, visitId} under plc-stamped.",
+            "logicalTypeOptions": {
+             "required": [
+              "mode"
+             ]
+            },
+            "properties": [
+             {
+              "name": "mode",
+              "logicalType": "string",
+              "required": true,
+              "enum": [
+               {
+                "value": "occupancy-join"
+               },
+               {
+                "value": "plc-stamped"
+               }
+              ]
+             },
+             {
+              "name": "source",
+              "logicalType": "string"
+             },
+             {
+              "name": "arrivalEventId",
+              "logicalType": "string"
+             },
+             {
+              "name": "namespace",
+              "logicalType": "string"
+             },
+             {
+              "name": "station",
+              "logicalType": "string"
+             },
+             {
+              "name": "visitId",
+              "logicalType": "string"
+             }
+            ]
+           },
+           {
+            "name": "revision",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 1,
+             "format": "i64"
+            }
+           }
+          ]
+         }
+        },
+        {
+         "name": "pins",
+         "logicalType": "object",
+         "required": true,
+         "description": "What the row was judged with.",
+         "logicalTypeOptions": {
+          "required": [
+           "rules",
+           "hierarchy",
+           "bindings",
+           "definitions",
+           "job"
+          ]
+         },
+         "properties": [
+          {
+           "name": "rules",
+           "logicalType": "map",
+           "required": true,
+           "description": "The rules by role.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "id",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "id",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "hierarchy",
+           "logicalType": "object",
+           "required": true,
+           "logicalTypeOptions": {
+            "required": [
+             "id",
+             "version",
+             "sha256"
+            ]
+           },
+           "properties": [
+            {
+             "name": "id",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "version",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "sha256",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            }
+           ]
+          },
+          {
+           "name": "bindings",
+           "logicalType": "map",
+           "required": true,
+           "description": "The bindings by role.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "id",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "id",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "definitions",
+           "logicalType": "map",
+           "required": true,
+           "description": "The governed definition of each device, by device path.",
+           "map": {
+            "key": {
+             "logicalType": "string",
+             "required": true
+            },
+            "value": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "templateRef",
+               "version",
+               "sha256"
+              ]
+             },
+             "properties": [
+              {
+               "name": "templateRef",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "version",
+               "logicalType": "string",
+               "required": true
+              },
+              {
+               "name": "sha256",
+               "logicalType": "string",
+               "required": true,
+               "description": "SHA-256, lowercase hexadecimal.",
+               "logicalTypeOptions": {
+                "pattern": "^[0-9a-f]{64}$"
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "name": "job",
+           "logicalType": "object",
+           "required": true,
+           "logicalTypeOptions": {
+            "required": [
+             "engine",
+             "engineVersion",
+             "artifactSha256",
+             "runId",
+             "timestampSource",
+             "idleness",
+             "routingDigest"
+            ]
+           },
+           "properties": [
+            {
+             "name": "engine",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "engineVersion",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "artifactSha256",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            },
+            {
+             "name": "runId",
+             "logicalType": "string",
+             "required": true,
+             "description": "The run ID of the OpenLineage events of the run that wrote the row.",
+             "logicalTypeOptions": {
+              "format": "uuid"
+             }
+            },
+            {
+             "name": "timestampSource",
+             "logicalType": "string",
+             "required": true
+            },
+            {
+             "name": "idleness",
+             "physicalType": "any JSON value",
+             "required": true,
+             "description": "As the engine states it; off in a gate run."
+            },
+            {
+             "name": "routingDigest",
+             "logicalType": "string",
+             "required": true,
+             "description": "SHA-256, lowercase hexadecimal.",
+             "logicalTypeOptions": {
+              "pattern": "^[0-9a-f]{64}$"
+             }
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.dispositions-stage1",
+   "physicalName": "forseti.dispositions-stage1",
+   "logicalType": "object",
+   "physicalType": "topic",
+   "description": "What stage 1 did with every record of ot.messages, ot.sessions and mfg.occupancy.",
+   "dataGranularityDescription": "One record per revision of a delivery and part.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.dispositions-stage1"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "row"
+    }
+   ],
+   "properties": [
+    {
+     "name": "key",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record key.",
+     "logicalTypeOptions": {
+      "required": [
+       "generation",
+       "inputTopic",
+       "inputPartition",
+       "inputOffset",
+       "part"
+      ]
+     },
+     "properties": [
+      {
+       "name": "generation",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 1
+      },
+      {
+       "name": "inputTopic",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "ot.messages"
+        },
+        {
+         "value": "ot.sessions"
+        },
+        {
+         "value": "mfg.occupancy"
+        },
+        {
+         "value": "quality.incidents"
+        }
+       ],
+       "primaryKey": true,
+       "primaryKeyPosition": 2
+      },
+      {
+       "name": "inputPartition",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 3
+      },
+      {
+       "name": "inputOffset",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 4
+      },
+      {
+       "name": "part",
+       "logicalType": "string",
+       "required": true,
+       "logicalTypeOptions": {
+        "pattern": "^(event|errorDeclaration|message|member:.+)$"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 5
+      }
+     ]
+    },
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value.",
+     "logicalTypeOptions": {
+      "required": [
+       "body",
+       "revision"
+      ]
+     },
+     "properties": [
+      {
+       "name": "body",
+       "logicalType": "object",
+       "required": true,
+       "logicalTypeOptions": {
+        "required": [
+         "inputKind",
+         "identity",
+         "payloadDigest",
+         "disposition",
+         "reason",
+         "refs"
+        ]
+       },
+       "properties": [
+        {
+         "name": "inputKind",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "message"
+          },
+          {
+           "value": "session"
+          },
+          {
+           "value": "occupancy"
+          },
+          {
+           "value": "incident"
+          }
+         ]
+        },
+        {
+         "name": "identity",
+         "logicalType": "object",
+         "description": "Null when the input could not be read.",
+         "properties": [
+          {
+           "name": "edge",
+           "logicalType": "string"
+          },
+          {
+           "name": "device",
+           "logicalType": "string"
+          },
+          {
+           "name": "metric",
+           "logicalType": "string"
+          },
+          {
+           "name": "birthPublishTs",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "bdSeq",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "seq",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "publishTs",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "kind",
+           "logicalType": "string",
+           "description": "Session events only."
+          },
+          {
+           "name": "atSeq",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "rawPublishTs",
+           "logicalType": "integer",
+           "description": "A death without a birth only.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "payloadDigest",
+           "logicalType": "string",
+           "description": "A death without a birth only.",
+           "logicalTypeOptions": {
+            "pattern": "^[0-9a-f]{64}$"
+           }
+          },
+          {
+           "name": "source",
+           "logicalType": "string"
+          },
+          {
+           "name": "eventId",
+           "logicalType": "string"
+          },
+          {
+           "name": "incidentId",
+           "logicalType": "string"
+          },
+          {
+           "name": "revision",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "mode",
+           "logicalType": "string",
+           "description": "A visit reference only."
+          },
+          {
+           "name": "arrivalEventId",
+           "logicalType": "string"
+          },
+          {
+           "name": "namespace",
+           "logicalType": "string"
+          },
+          {
+           "name": "station",
+           "logicalType": "string"
+          },
+          {
+           "name": "visitId",
+           "logicalType": "string"
+          },
+          {
+           "name": "deadline",
+           "logicalType": "integer",
+           "description": "A replayed timer only.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "payloadDigest",
+         "logicalType": "string",
+         "required": true,
+         "description": "SHA-256, lowercase hexadecimal.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        },
+        {
+         "name": "disposition",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "accepted"
+          },
+          {
+           "value": "duplicate"
+          },
+          {
+           "value": "conflict"
+          },
+          {
+           "value": "rejected"
+          },
+          {
+           "value": "replay-required"
+          }
+         ]
+        },
+        {
+         "name": "reason",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "accepted"
+          },
+          {
+           "value": "late-after-settlement"
+          },
+          {
+           "value": "outside-sample-rules"
+          },
+          {
+           "value": "identical-redelivery"
+          },
+          {
+           "value": "superseded"
+          },
+          {
+           "value": "identity-conflict"
+          },
+          {
+           "value": "measurement-conflict"
+          },
+          {
+           "value": "correction-conflict"
+          },
+          {
+           "value": "schema-invalid"
+          },
+          {
+           "value": "unknown-device"
+          },
+          {
+           "value": "unknown-readpoint"
+          },
+          {
+           "value": "definition-mismatch"
+          },
+          {
+           "value": "outside-incident-scope"
+          },
+          {
+           "value": "station-change"
+          },
+          {
+           "value": "no-source-timestamp"
+          },
+          {
+           "value": "not-understood"
+          },
+          {
+           "value": "beyond-horizon"
+          },
+          {
+           "value": "correction-beyond-horizon"
+          }
+         ]
+        },
+        {
+         "name": "refs",
+         "logicalType": "object",
+         "required": true,
+         "properties": [
+          {
+           "name": "quarantine",
+           "logicalType": "object",
+           "description": "The quarantined record.",
+           "logicalTypeOptions": {
+            "required": [
+             "inputTopic",
+             "inputPartition",
+             "inputOffset"
+            ]
+           },
+           "properties": [
+            {
+             "name": "inputTopic",
+             "logicalType": "string",
+             "required": true,
+             "enum": [
+              {
+               "value": "ot.messages"
+              },
+              {
+               "value": "ot.sessions"
+              },
+              {
+               "value": "mfg.occupancy"
+              },
+              {
+               "value": "quality.incidents"
+              }
+             ]
+            },
+            {
+             "name": "inputPartition",
+             "logicalType": "integer",
+             "required": true,
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "inputOffset",
+             "logicalType": "integer",
+             "required": true,
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            }
+           ]
+          },
+          {
+           "name": "check",
+           "logicalType": "string",
+           "description": "The check or field that failed."
+          },
+          {
+           "name": "recordKind",
+           "logicalType": "string",
+           "description": "The record_kind of a joining record (Q-wire event v2), as received."
+          },
+          {
+           "name": "entry",
+           "logicalType": "string",
+           "description": "The Intake/Entry of an intake-coverage record, as received."
+          },
+          {
+           "name": "intakeReason",
+           "logicalType": "string",
+           "description": "The Intake/Reason of a lost or rejected entry, as received."
+          },
+          {
+           "name": "digestRule",
+           "logicalType": "string",
+           "enum": [
+            {
+             "value": "raw-bytes"
+            }
+           ]
+          },
+          {
+           "name": "missingReason",
+           "logicalType": "string"
+          },
+          {
+           "name": "missingReasonKnown",
+           "logicalType": "boolean"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "name": "revision",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.dispositions-stage2",
+   "physicalName": "forseti.dispositions-stage2",
+   "logicalType": "object",
+   "physicalType": "topic",
+   "description": "What stage 2 did with every record of quality.incidents.",
+   "dataGranularityDescription": "One record per revision of a delivery and part.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.dispositions-stage2"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "row"
+    }
+   ],
+   "properties": [
+    {
+     "name": "key",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record key.",
+     "logicalTypeOptions": {
+      "required": [
+       "generation",
+       "inputTopic",
+       "inputPartition",
+       "inputOffset",
+       "part"
+      ]
+     },
+     "properties": [
+      {
+       "name": "generation",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 1
+      },
+      {
+       "name": "inputTopic",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "ot.messages"
+        },
+        {
+         "value": "ot.sessions"
+        },
+        {
+         "value": "mfg.occupancy"
+        },
+        {
+         "value": "quality.incidents"
+        }
+       ],
+       "primaryKey": true,
+       "primaryKeyPosition": 2
+      },
+      {
+       "name": "inputPartition",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 3
+      },
+      {
+       "name": "inputOffset",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 4
+      },
+      {
+       "name": "part",
+       "logicalType": "string",
+       "required": true,
+       "logicalTypeOptions": {
+        "pattern": "^(event|errorDeclaration|message|member:.+)$"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 5
+      }
+     ]
+    },
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value.",
+     "logicalTypeOptions": {
+      "required": [
+       "body",
+       "revision"
+      ]
+     },
+     "properties": [
+      {
+       "name": "body",
+       "logicalType": "object",
+       "required": true,
+       "logicalTypeOptions": {
+        "required": [
+         "inputKind",
+         "identity",
+         "payloadDigest",
+         "disposition",
+         "reason",
+         "refs"
+        ]
+       },
+       "properties": [
+        {
+         "name": "inputKind",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "message"
+          },
+          {
+           "value": "session"
+          },
+          {
+           "value": "occupancy"
+          },
+          {
+           "value": "incident"
+          }
+         ]
+        },
+        {
+         "name": "identity",
+         "logicalType": "object",
+         "description": "Null when the input could not be read.",
+         "properties": [
+          {
+           "name": "edge",
+           "logicalType": "string"
+          },
+          {
+           "name": "device",
+           "logicalType": "string"
+          },
+          {
+           "name": "metric",
+           "logicalType": "string"
+          },
+          {
+           "name": "birthPublishTs",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "bdSeq",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "seq",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "publishTs",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "kind",
+           "logicalType": "string",
+           "description": "Session events only."
+          },
+          {
+           "name": "atSeq",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "rawPublishTs",
+           "logicalType": "integer",
+           "description": "A death without a birth only.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "payloadDigest",
+           "logicalType": "string",
+           "description": "A death without a birth only.",
+           "logicalTypeOptions": {
+            "pattern": "^[0-9a-f]{64}$"
+           }
+          },
+          {
+           "name": "source",
+           "logicalType": "string"
+          },
+          {
+           "name": "eventId",
+           "logicalType": "string"
+          },
+          {
+           "name": "incidentId",
+           "logicalType": "string"
+          },
+          {
+           "name": "revision",
+           "logicalType": "integer",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          },
+          {
+           "name": "mode",
+           "logicalType": "string",
+           "description": "A visit reference only."
+          },
+          {
+           "name": "arrivalEventId",
+           "logicalType": "string"
+          },
+          {
+           "name": "namespace",
+           "logicalType": "string"
+          },
+          {
+           "name": "station",
+           "logicalType": "string"
+          },
+          {
+           "name": "visitId",
+           "logicalType": "string"
+          },
+          {
+           "name": "deadline",
+           "logicalType": "integer",
+           "description": "A replayed timer only.",
+           "logicalTypeOptions": {
+            "minimum": 0,
+            "format": "i64"
+           }
+          }
+         ]
+        },
+        {
+         "name": "payloadDigest",
+         "logicalType": "string",
+         "required": true,
+         "description": "SHA-256, lowercase hexadecimal.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        },
+        {
+         "name": "disposition",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "accepted"
+          },
+          {
+           "value": "duplicate"
+          },
+          {
+           "value": "conflict"
+          },
+          {
+           "value": "rejected"
+          },
+          {
+           "value": "replay-required"
+          }
+         ]
+        },
+        {
+         "name": "reason",
+         "logicalType": "string",
+         "required": true,
+         "enum": [
+          {
+           "value": "accepted"
+          },
+          {
+           "value": "late-after-settlement"
+          },
+          {
+           "value": "outside-sample-rules"
+          },
+          {
+           "value": "identical-redelivery"
+          },
+          {
+           "value": "superseded"
+          },
+          {
+           "value": "identity-conflict"
+          },
+          {
+           "value": "measurement-conflict"
+          },
+          {
+           "value": "correction-conflict"
+          },
+          {
+           "value": "schema-invalid"
+          },
+          {
+           "value": "unknown-device"
+          },
+          {
+           "value": "unknown-readpoint"
+          },
+          {
+           "value": "definition-mismatch"
+          },
+          {
+           "value": "outside-incident-scope"
+          },
+          {
+           "value": "station-change"
+          },
+          {
+           "value": "no-source-timestamp"
+          },
+          {
+           "value": "not-understood"
+          },
+          {
+           "value": "beyond-horizon"
+          },
+          {
+           "value": "correction-beyond-horizon"
+          }
+         ]
+        },
+        {
+         "name": "refs",
+         "logicalType": "object",
+         "required": true,
+         "properties": [
+          {
+           "name": "quarantine",
+           "logicalType": "object",
+           "description": "The quarantined record.",
+           "logicalTypeOptions": {
+            "required": [
+             "inputTopic",
+             "inputPartition",
+             "inputOffset"
+            ]
+           },
+           "properties": [
+            {
+             "name": "inputTopic",
+             "logicalType": "string",
+             "required": true,
+             "enum": [
+              {
+               "value": "ot.messages"
+              },
+              {
+               "value": "ot.sessions"
+              },
+              {
+               "value": "mfg.occupancy"
+              },
+              {
+               "value": "quality.incidents"
+              }
+             ]
+            },
+            {
+             "name": "inputPartition",
+             "logicalType": "integer",
+             "required": true,
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            },
+            {
+             "name": "inputOffset",
+             "logicalType": "integer",
+             "required": true,
+             "logicalTypeOptions": {
+              "minimum": 0,
+              "format": "i64"
+             }
+            }
+           ]
+          },
+          {
+           "name": "check",
+           "logicalType": "string",
+           "description": "The check or field that failed."
+          },
+          {
+           "name": "recordKind",
+           "logicalType": "string",
+           "description": "The record_kind of a joining record (Q-wire event v2), as received."
+          },
+          {
+           "name": "entry",
+           "logicalType": "string",
+           "description": "The Intake/Entry of an intake-coverage record, as received."
+          },
+          {
+           "name": "intakeReason",
+           "logicalType": "string",
+           "description": "The Intake/Reason of a lost or rejected entry, as received."
+          },
+          {
+           "name": "digestRule",
+           "logicalType": "string",
+           "enum": [
+            {
+             "value": "raw-bytes"
+            }
+           ]
+          },
+          {
+           "name": "missingReason",
+           "logicalType": "string"
+          },
+          {
+           "name": "missingReasonKnown",
+           "logicalType": "boolean"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "name": "revision",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.quarantine",
+   "physicalName": "forseti.quarantine",
+   "logicalType": "object",
+   "physicalType": "topic",
+   "description": "The raw bytes of conflicting inputs.",
+   "dataGranularityDescription": "One record per quarantined input.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.quarantine"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "row"
+    }
+   ],
+   "properties": [
+    {
+     "name": "key",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record key.",
+     "logicalTypeOptions": {
+      "required": [
+       "inputTopic",
+       "inputPartition",
+       "inputOffset"
+      ]
+     },
+     "properties": [
+      {
+       "name": "inputTopic",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "ot.messages"
+        },
+        {
+         "value": "ot.sessions"
+        },
+        {
+         "value": "mfg.occupancy"
+        },
+        {
+         "value": "quality.incidents"
+        }
+       ],
+       "primaryKey": true,
+       "primaryKeyPosition": 1
+      },
+      {
+       "name": "inputPartition",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 2
+      },
+      {
+       "name": "inputOffset",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       },
+       "primaryKey": true,
+       "primaryKeyPosition": 3
+      }
+     ]
+    },
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value.",
+     "logicalTypeOptions": {
+      "required": [
+       "generation",
+       "inputTopic",
+       "inputPartition",
+       "inputOffset",
+       "reason",
+       "rawValueBase64"
+      ]
+     },
+     "properties": [
+      {
+       "name": "generation",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "inputTopic",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "ot.messages"
+        },
+        {
+         "value": "ot.sessions"
+        },
+        {
+         "value": "mfg.occupancy"
+        },
+        {
+         "value": "quality.incidents"
+        }
+       ]
+      },
+      {
+       "name": "inputPartition",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "inputOffset",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "reason",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "identity-conflict"
+        },
+        {
+         "value": "measurement-conflict"
+        },
+        {
+         "value": "correction-conflict"
+        }
+       ]
+      },
+      {
+       "name": "rawValueBase64",
+       "logicalType": "string",
+       "required": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.delete",
+   "physicalType": "topic",
+   "logicalType": "object",
+   "description": "Control record: the row of logicalKey no longer exists. A later row of the key continues with the next revision.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.work-records",
+      "forseti.samples",
+      "forseti.affected",
+      "forseti.affected-sets"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "delete"
+    }
+   ],
+   "properties": [
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value; the key is null.",
+     "logicalTypeOptions": {
+      "required": [
+       "delete"
+      ]
+     },
+     "properties": [
+      {
+       "name": "delete",
+       "logicalType": "object",
+       "required": true,
+       "logicalTypeOptions": {
+        "required": [
+         "generation",
+         "logicalKey",
+         "revision",
+         "supersedesDigest"
+        ]
+       },
+       "properties": [
+        {
+         "name": "generation",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "logicalKey",
+         "logicalType": "object",
+         "required": true,
+         "description": "The key of the row, as the row schema of the topic describes it."
+        },
+        {
+         "name": "revision",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "supersedesDigest",
+         "logicalType": "string",
+         "description": "SHA-256, lowercase hexadecimal.",
+         "logicalTypeOptions": {
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.progress-stage1",
+   "physicalType": "topic",
+   "logicalType": "object",
+   "description": "Control record: every row of the cut is written.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.work-records",
+      "forseti.samples"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "progress"
+    }
+   ],
+   "properties": [
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value; the key is null.",
+     "logicalTypeOptions": {
+      "required": [
+       "type",
+       "generation",
+       "station",
+       "cutId",
+       "producerEpoch",
+       "W1",
+       "admissionW",
+       "barrierRefs",
+       "restartEpoch",
+       "recoveryRef",
+       "mergedCutIds"
+      ]
+     },
+     "properties": [
+      {
+       "name": "type",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "progress"
+        }
+       ]
+      },
+      {
+       "name": "generation",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "station",
+       "logicalType": "string",
+       "required": true
+      },
+      {
+       "name": "cutId",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "producerEpoch",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "W1",
+       "logicalType": "integer",
+       "required": true,
+       "description": "Event time up to which timers have fired.",
+       "logicalTypeOptions": {
+        "format": "i64"
+       }
+      },
+      {
+       "name": "admissionW",
+       "logicalType": "integer",
+       "logicalTypeOptions": {
+        "format": "i64"
+       }
+      },
+      {
+       "name": "barrierRefs",
+       "logicalType": "array",
+       "required": true,
+       "items": {
+        "logicalType": "object",
+        "required": true,
+        "logicalTypeOptions": {
+         "required": [
+          "cutId",
+          "origin",
+          "throughOffset"
+         ]
+        },
+        "properties": [
+         {
+          "name": "cutId",
+          "logicalType": "integer",
+          "required": true,
+          "logicalTypeOptions": {
+           "minimum": 0,
+           "format": "i64"
+          }
+         },
+         {
+          "name": "origin",
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "topic",
+            "partition"
+           ]
+          },
+          "properties": [
+           {
+            "name": "topic",
+            "logicalType": "string",
+            "required": true
+           },
+           {
+            "name": "partition",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 0,
+             "format": "i64"
+            }
+           }
+          ]
+         },
+         {
+          "name": "throughOffset",
+          "logicalType": "integer",
+          "required": true,
+          "description": "-1 when nothing of the partition is included.",
+          "logicalTypeOptions": {
+           "minimum": -1,
+           "format": "i64"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "name": "restartEpoch",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "recoveryRef",
+       "logicalType": "string"
+      },
+      {
+       "name": "mergedCutIds",
+       "logicalType": "array",
+       "required": true,
+       "items": {
+        "logicalType": "integer",
+        "required": true,
+        "logicalTypeOptions": {
+         "format": "i64"
+        }
+       }
+      },
+      {
+       "name": "initEvidence",
+       "logicalType": "object",
+       "description": "Only on the first progress after an initialization.",
+       "logicalTypeOptions": {
+        "required": [
+         "declarationOffset",
+         "endOffset",
+         "restore"
+        ]
+       },
+       "properties": [
+        {
+         "name": "declarationOffset",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 0,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "endOffset",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "restore",
+         "logicalType": "string",
+         "required": true
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.progress-stage2",
+   "physicalType": "topic",
+   "logicalType": "object",
+   "description": "Control record: every row of the cut is written.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.affected",
+      "forseti.affected-sets"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "progress"
+    }
+   ],
+   "properties": [
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value; the key is null.",
+     "logicalTypeOptions": {
+      "required": [
+       "type",
+       "generation",
+       "station",
+       "cutId",
+       "producerEpoch",
+       "W2",
+       "stage1ProgressRefs",
+       "incidentOffsets",
+       "mergedCutIds"
+      ]
+     },
+     "properties": [
+      {
+       "name": "type",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "progress"
+        }
+       ]
+      },
+      {
+       "name": "generation",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "station",
+       "logicalType": "string",
+       "required": true
+      },
+      {
+       "name": "cutId",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "producerEpoch",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "W2",
+       "logicalType": "integer",
+       "required": true,
+       "description": "Event time up to which stage 2 has judged.",
+       "logicalTypeOptions": {
+        "format": "i64"
+       }
+      },
+      {
+       "name": "stage1ProgressRefs",
+       "logicalType": "array",
+       "required": true,
+       "items": {
+        "logicalType": "object",
+        "required": true,
+        "logicalTypeOptions": {
+         "required": [
+          "topic",
+          "partition",
+          "cutId"
+         ]
+        },
+        "properties": [
+         {
+          "name": "topic",
+          "logicalType": "string",
+          "required": true
+         },
+         {
+          "name": "partition",
+          "logicalType": "integer",
+          "required": true,
+          "logicalTypeOptions": {
+           "minimum": 0,
+           "format": "i64"
+          }
+         },
+         {
+          "name": "cutId",
+          "logicalType": "integer",
+          "required": true,
+          "logicalTypeOptions": {
+           "minimum": 0,
+           "format": "i64"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "name": "incidentOffsets",
+       "logicalType": "array",
+       "required": true,
+       "items": {
+        "logicalType": "object",
+        "required": true,
+        "logicalTypeOptions": {
+         "required": [
+          "cutId",
+          "partition",
+          "throughOffset"
+         ]
+        },
+        "properties": [
+         {
+          "name": "cutId",
+          "logicalType": "integer",
+          "required": true,
+          "logicalTypeOptions": {
+           "minimum": 0,
+           "format": "i64"
+          }
+         },
+         {
+          "name": "partition",
+          "logicalType": "integer",
+          "required": true,
+          "logicalTypeOptions": {
+           "minimum": 0,
+           "format": "i64"
+          }
+         },
+         {
+          "name": "throughOffset",
+          "logicalType": "integer",
+          "required": true,
+          "logicalTypeOptions": {
+           "minimum": -1,
+           "format": "i64"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "name": "mergedCutIds",
+       "logicalType": "array",
+       "required": true,
+       "items": {
+        "logicalType": "integer",
+        "required": true,
+        "logicalTypeOptions": {
+         "format": "i64"
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "forseti.progress-ledger",
+   "physicalType": "topic",
+   "logicalType": "object",
+   "description": "Control record: every disposition of the cut is written.",
+   "customProperties": [
+    {
+     "property": "topics",
+     "value": [
+      "forseti.dispositions-stage1",
+      "forseti.dispositions-stage2"
+     ]
+    },
+    {
+     "property": "recordKind",
+     "value": "progress"
+    }
+   ],
+   "properties": [
+    {
+     "name": "value",
+     "logicalType": "object",
+     "required": true,
+     "description": "The Kafka record value; the key is null.",
+     "logicalTypeOptions": {
+      "required": [
+       "type",
+       "generation",
+       "stage",
+       "partition",
+       "station",
+       "cutId",
+       "producerEpoch",
+       "barrierRefs",
+       "mergedCutIds",
+       "restartEpoch",
+       "recoveryRef"
+      ]
+     },
+     "properties": [
+      {
+       "name": "type",
+       "logicalType": "string",
+       "required": true,
+       "enum": [
+        {
+         "value": "progress"
+        }
+       ]
+      },
+      {
+       "name": "generation",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "stage",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 1,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "partition",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "station",
+       "logicalType": "string",
+       "description": "Null for the partition of unroutable inputs."
+      },
+      {
+       "name": "cutId",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "producerEpoch",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "barrierRefs",
+       "logicalType": "array",
+       "required": true,
+       "items": {
+        "logicalType": "object",
+        "required": true,
+        "logicalTypeOptions": {
+         "required": [
+          "cutId",
+          "origin",
+          "throughOffset"
+         ]
+        },
+        "properties": [
+         {
+          "name": "cutId",
+          "logicalType": "integer",
+          "required": true,
+          "logicalTypeOptions": {
+           "minimum": 0,
+           "format": "i64"
+          }
+         },
+         {
+          "name": "origin",
+          "logicalType": "object",
+          "required": true,
+          "logicalTypeOptions": {
+           "required": [
+            "topic",
+            "partition"
+           ]
+          },
+          "properties": [
+           {
+            "name": "topic",
+            "logicalType": "string",
+            "required": true
+           },
+           {
+            "name": "partition",
+            "logicalType": "integer",
+            "required": true,
+            "logicalTypeOptions": {
+             "minimum": 0,
+             "format": "i64"
+            }
+           }
+          ]
+         },
+         {
+          "name": "throughOffset",
+          "logicalType": "integer",
+          "required": true,
+          "description": "-1 when nothing of the partition is included.",
+          "logicalTypeOptions": {
+           "minimum": -1,
+           "format": "i64"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "name": "mergedCutIds",
+       "logicalType": "array",
+       "required": true,
+       "items": {
+        "logicalType": "integer",
+        "required": true,
+        "logicalTypeOptions": {
+         "format": "i64"
+        }
+       }
+      },
+      {
+       "name": "restartEpoch",
+       "logicalType": "integer",
+       "required": true,
+       "logicalTypeOptions": {
+        "minimum": 0,
+        "format": "i64"
+       }
+      },
+      {
+       "name": "recoveryRef",
+       "logicalType": "string"
+      },
+      {
+       "name": "initEvidence",
+       "logicalType": "object",
+       "description": "Only on the first progress after an initialization.",
+       "logicalTypeOptions": {
+        "required": [
+         "declarationOffset",
+         "endOffset",
+         "restore"
+        ]
+       },
+       "properties": [
+        {
+         "name": "declarationOffset",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 0,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "endOffset",
+         "logicalType": "integer",
+         "required": true,
+         "logicalTypeOptions": {
+          "minimum": 1,
+          "format": "i64"
+         }
+        },
+        {
+         "name": "restore",
+         "logicalType": "string",
+         "required": true
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "slaProperties": [
+  {
+   "property": "retention",
+   "value": 7,
+   "unit": "d",
+   "description": "retention.ms of every output topic."
+  }
+ ],
+ "authoritativeDefinitions": [
+  {
+   "type": "businessDefinition",
+   "url": "https://github.com/yggdrasil-iiot/forseti/blob/main/docs/superpowers/specs/2026-11-05-forseti-design.md"
+  }
+ ]
+}

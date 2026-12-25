@@ -74,6 +74,7 @@ class StationRestoreTest {
     Json.putSafe(spec, "generation", g.generation());
     spec.put("mappings", ROOT.resolve("fixtures/live/registry/mappings").toString());
     spec.set("definitions", rec.manifest().path("definitions"));
+    if (rec.manifest().has("joiningDefinitions")) spec.set("joiningDefinitions", rec.manifest().get("joiningDefinitions"));
     spec.set("routing", rec.routing().node());
     ObjectNode er = spec.putObject("evidenceRanges");
     rec.evidenceRange().forEach((d, r) -> er.putArray(d).add(r.from()).add(r.to()));
@@ -82,6 +83,43 @@ class StationRestoreTest {
     spec.put("causeKind", "input");
     Json.putSafe(spec, "transactionTimeoutMs", 60_000);
     return JobSettings.build(spec, g, Json.object().put("isolation.level", "read_committed"));
+  }
+
+  /** The registered joining devices reach the operators' router through the settings, and an unusable definition stops the job there. */
+  @Test void theJobSettingsCarryTheJoiningDefinitions() throws Exception {
+    Path recDir = tmp.resolve("recording");
+    ScenarioBuilder.build(ROOT.resolve("engine-fixtures/scenarios/shared/baseline.json"), ROOT.resolve("fixtures/live/registry"), recDir);
+    String device = "site:joining1", text = Json.read(ROOT.resolve("docs/contracts/upstream/q-wire-event-v2-cases.json")).get("governed_definition").textValue();
+    ObjectNode manifest = (ObjectNode) Json.read(recDir.resolve("manifest.json"));
+    ((ObjectNode) manifest.get("definitions")).putObject(device).put("templateRef", "Test-JoiningResult").put("version", "1.0.0")
+        .put("sha256", Canonical.digestOf(text.getBytes(StandardCharsets.UTF_8)));
+    manifest.putObject("joiningDefinitions").put(device, text);
+    Json.write(recDir.resolve("manifest.json"), manifest);
+    Recording rec = Recording.open(recDir);
+    Generation g = register(rec, recDir, tmp.resolve("state"));
+    ObjectNode session = Json.object().put("edge", "e").put("device", device).put("birthPublishTs", 1L).put("bdSeq", 0).put("kind", "session-down").put("atSeq", 1);
+    session.putObject("payload").put("from", 1L).putNull("to");
+    InputParser.Read read = InputParser.read(new Inputs.Origin(InputParser.SESSIONS, 0, 0), device, Canonical.bytes(session));
+    JobSettings s = settings(1, rec, g);
+    assertEquals("outside-sample-rules", ((Routing.Rejected) s.runtime().router.route(read)).body().reason().wire());
+    manifest.putObject("joiningDefinitions").put(device, text + " ");
+    Json.write(recDir.resolve("manifest.json"), manifest);
+    assertThrows(IllegalArgumentException.class, () -> settings(1, Recording.open(recDir), g));
+  }
+
+  /** The recording's rule registered as generation 1 of a new file store. */
+  static Generation register(Recording rec, Path recDir, Path state) throws Exception {
+    JsonNode rule = rec.manifest().get("rule");
+    Path registry = ROOT.resolve("fixtures/live/registry");
+    String stream = rule.path("stream").asText();
+    JsonNode statement = Json.read(Base64.getDecoder().decode(Json.read(registry.resolve("mappings/head-attestations/" + stream + ".dsse.json")).get("payload").asText()));
+    ByteArrayOutputStream o = new ByteArrayOutputStream();
+    int exit = GenerationCli.run(new String[] {"new", "--state", state.toString(), "--mappings", registry.resolve("mappings").toString(), "--trusted-keys",
+        ROOT.resolve("fixtures/live/trusted-keys.jsonl").toString(), "--stream", stream, "--rule", rule.path("attributionRuleId").asText() + "@" + rule.path("attributionRuleVersion").asText(),
+        "--recording", recDir.toString()}, new PrintStream(o, true, StandardCharsets.UTF_8), new PrintStream(o, true, StandardCharsets.UTF_8),
+        Clock.fixed(Instant.parse(statement.path("predicate").path("signedAt").asText()).plusSeconds(60), ZoneOffset.UTC));
+    assertEquals(0, exit, o.toString(StandardCharsets.UTF_8));
+    try (FileGenerationStore store = new FileGenerationStore(state)) { return store.registered(1).orElseThrow().row(); }
   }
 
   @Test void bothStationOperatorsRestoreFromSegmentsToTheUninterruptedRun() throws Exception {

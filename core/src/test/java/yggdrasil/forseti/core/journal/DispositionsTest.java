@@ -60,10 +60,10 @@ class DispositionsTest {
 
     @Test void theVocabularyIsTheSpecsByteForByte() {
         assertEquals(List.of("accepted", "duplicate", "conflict", "rejected", "replay-required"), Arrays.stream(Kind.values()).map(Kind::wire).toList());
-        assertEquals(List.of("accepted:accepted", "accepted:late-after-settlement", "duplicate:identical-redelivery", "duplicate:superseded",
+        assertEquals(List.of("accepted:accepted", "accepted:late-after-settlement", "accepted:outside-sample-rules", "duplicate:identical-redelivery", "duplicate:superseded",
                 "conflict:identity-conflict", "conflict:measurement-conflict", "conflict:correction-conflict", "rejected:schema-invalid",
                 "rejected:unknown-device", "rejected:unknown-readpoint", "rejected:definition-mismatch", "rejected:outside-incident-scope",
-                "rejected:station-change", "rejected:no-source-timestamp", "replay-required:beyond-horizon", "replay-required:correction-beyond-horizon"),
+                "rejected:station-change", "rejected:no-source-timestamp", "rejected:not-understood", "replay-required:beyond-horizon", "replay-required:correction-beyond-horizon"),
             Arrays.stream(Reason.values()).map(r -> r.kind().wire() + ":" + r.wire()).toList());
         assertEquals(List.of("sources", "identity.pattern", "bizStep", "correction.reasons", "kinds", "revisionEventTime"),
             Arrays.stream(Disposition.ProfileCheck.values()).map(Disposition.ProfileCheck::wire).toList());

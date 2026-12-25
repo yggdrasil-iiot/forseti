@@ -191,6 +191,8 @@ def routed_station(d, stations):
     v = d.read.parsed
     if v is None:
         return None
+    if d.topic == "ot.messages" and v.record_kind is not None:
+        return None   # a joining record goes to the reject collector
     if d.topic in ("ot.messages", "ot.sessions"):
         return station_of(list(stations), v.device)
     if d.topic == "mfg.occupancy":
@@ -283,11 +285,11 @@ def formula_history(recording: Recording, rs, out_of_orderness: int, form: str =
                 if r.parsed is None:
                     continue
                 s = station_of(rs.stations, r.parsed.device)
-                ts = [m.sourceTs for m in r.parsed.members if m.sourceTs is not None]
-                if ts:
-                    on_partition[p] = max(on_partition.get(p, ts[0]), max(ts))
-                if s is not None and ts:
-                    largest[s] = max(largest.get(s, ts[0]), max(ts))
+                ts = inp.telemetry_time(r.parsed)
+                if ts is not None:
+                    on_partition[p] = max(on_partition.get(p, ts), ts)
+                if s is not None and ts is not None:
+                    largest[s] = max(largest.get(s, ts), ts)
         lowest = min(on_partition.values()) if len(on_partition) == len(raws) and raws else None
         row = {}
         for s in rs.stations:

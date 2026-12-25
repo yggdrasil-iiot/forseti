@@ -24,7 +24,7 @@ class SchemaCopiesTest {
         for (String[] f : new String[][] {
                 {"occupancy-1.0.0.schema.json", "e97cd7c97b1ab5e2d63d5b06e6057415945b82cff6d2ca0345106d2daf9d29dc"},
                 {"incident-1.0.0.schema.json", "7141c3115d90812f16b22049c66bfaa64942ebacf854b343fb99b3dce168fb34"},
-                {"forseti-journals-1.0.0.odcs.json", "4a2c445831ebbe810508ccbb7d76afa77f53a541f0289591206098634d488b8c"}}) {
+                {"forseti-journals-1.1.0.odcs.json", "3a8d83284bd0337eed5e52b63273862b51e9d5dcec84f16bb85d35be45a56eb0"}}) {
             byte[] copy = resource(f[0]);
             assertArrayEquals(Files.readAllBytes(ROOT.resolve(f[0])), copy, f[0]);
             assertEquals(f[1], Canonical.digestOf(copy), f[0]);

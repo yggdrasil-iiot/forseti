@@ -314,6 +314,7 @@ public final class ReplayRecording {
         InputParser.Read read = InputParser.read(new Inputs.Origin(topic, partition, offset), key, value);
         Object parsed = read.rejected() ? null : read.record().parsed();
         if (parsed instanceof Inputs.ProcessMessage m) {
+            if (m.recordKind() != null) return new Timing(null, null, null);   // a joining record advances no event time
             Long min = null, max = null;
             for (Inputs.Member x : m.members()) {
                 if (x.sourceTs() == null) continue;

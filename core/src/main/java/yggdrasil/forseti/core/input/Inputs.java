@@ -21,12 +21,13 @@ public final class Inputs {
     }
     /** The five {@code missing_reason} values of Muninn's Q-wire v1 contract (docs/contracts/upstream/q-wire.md), in table order. */
     public static final List<String> Q_WIRE_MISSING_REASONS = List.of("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch");
+    /** {@code recordKind} is non-null for a joining record (Q-wire event v2): an event, whose members are never samples. */
     public record ProcessMessage(String edge, String device, long birthPublishTs, long bdSeq, long seq, long publishTs, Long bridgeReceivedAt,
-                                 String definitionSha256, List<Member> members, List<MemberRejection> rejectedMembers, SampleNumber number) {
+                                 String definitionSha256, List<Member> members, List<MemberRejection> rejectedMembers, SampleNumber number, String recordKind) {
         /** A Q-wire v1 message: no sample number. */
         public ProcessMessage(String edge, String device, long birthPublishTs, long bdSeq, long seq, long publishTs, Long bridgeReceivedAt,
                               String definitionSha256, List<Member> members, List<MemberRejection> rejectedMembers) {
-            this(edge, device, birthPublishTs, bdSeq, seq, publishTs, bridgeReceivedAt, definitionSha256, members, rejectedMembers, null);
+            this(edge, device, birthPublishTs, bdSeq, seq, publishTs, bridgeReceivedAt, definitionSha256, members, rejectedMembers, null, null);
         }
     }
     /** The Q-wire v2 number of the read a message carries: {@code sampleStream} and {@code sampleSeq}. A replayed message keeps the number

@@ -52,11 +52,12 @@ public final class Events {
     /** The event time an input is ordered by (spec 261, 278, 491): occupancy {@code eventTime}; a message its largest member
      *  {@code sourceTs}; a session event per kind ({@code seq-gap} to, {@code session-up} at, {@code session-down} from,
      *  {@code definition-changed} the birth time, {@code stale-death} and {@code session-ambiguous} detectedEventTime). Null when the input
-     *  has none (a message without any member sourceTs, a death without detectedEventTime); such inputs sort first. */
+     *  has none (a message without any member sourceTs, a joining record, whose times are those of events that may arrive hours late, a death without detectedEventTime); such inputs sort first. */
     public static Long eventTime(Inputs.InputRecord r) {
         Object p = r.parsed();
         if (p instanceof Inputs.OccupancyEvent o) return o.eventTime();
         if (p instanceof Inputs.ProcessMessage m) {
+            if (m.recordKind() != null) return null;
             Long max = null;
             for (Inputs.Member x : m.members()) if (x.sourceTs() != null && (max == null || x.sourceTs() > max)) max = x.sourceTs();
             return max;

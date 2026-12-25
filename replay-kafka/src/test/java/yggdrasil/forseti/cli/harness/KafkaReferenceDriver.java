@@ -53,6 +53,7 @@ import yggdrasil.forseti.core.release.ReleaseReader;
 import yggdrasil.forseti.core.release.Refusal;
 import yggdrasil.forseti.core.rules.RuleSet;
 import yggdrasil.forseti.core.stage1.QuarantineRecord;
+import yggdrasil.forseti.core.stage1.JoiningDevices;
 import yggdrasil.forseti.core.stage1.Routing;
 import yggdrasil.forseti.core.stage1.Stage1;
 import yggdrasil.forseti.core.stage2.Incidents;
@@ -170,7 +171,8 @@ public final class KafkaReferenceDriver {
         Map<String, String> names = new LinkedHashMap<>();
         for (ReplayTopics.Spec s : plan) names.put(s.base(), s.name());
 
-        Stage1Job s1 = new Stage1Job(bootstrap, prefix, names, rules, g.generation(), stations, routing, subscribed, oo, pins, control, form);
+        Stage1Job s1 = new Stage1Job(bootstrap, prefix, names, rules, g.generation(), stations, routing, subscribed, oo, pins, control, form,
+            JoiningDevices.of(rec.manifest().get("joiningDefinitions"), rules));
         Stage2Job s2 = new Stage2Job(bootstrap, prefix, names, rules, g.generation(), stations, routing, incidentPartitions, pins, rec);
         Progress.InitEvidence firstInit = s1.firstInit;
         Thread t1 = new Thread(s1, "stage-1"), t2 = new Thread(s2, "stage-2");
@@ -352,12 +354,12 @@ public final class KafkaReferenceDriver {
         final Progress.InitEvidence firstInit;
 
         Stage1Job(String bootstrap, String prefix, Map<String, String> names, RuleSet rules, long generation, List<String> stations, RoutingManifest routing,
-                  Map<String, List<Integer>> subscribed, long oo, Pins pins, RecoveryControlStore control, W1Form form) {
+                  Map<String, List<Integer>> subscribed, long oo, Pins pins, RecoveryControlStore control, W1Form form, JoiningDevices joining) {
             super(bootstrap, prefix, names, "stage1", partitions(names, subscribed));
             this.generation = generation;
             this.routingDigest = routing.routingDigest();
             Stage1 stage1 = new Stage1(rules, Controls.of(null), Envelope.ONLINE);
-            this.router = new Routing(rules);
+            this.router = new Routing(rules, joining);
             this.clock = form == W1Form.MIN_OVER_PARTITIONS ? new PartitionClock(subscribed.get(InputParser.MESSAGES)) : null;
             Progress.InitEvidence first = null;
             for (String s : stations) {
