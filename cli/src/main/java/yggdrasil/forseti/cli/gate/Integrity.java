@@ -104,6 +104,8 @@ final class Integrity {
                             maxTs.merge(station.get(), ts, Math::max);
                             JsonNode adm = per.path(station.get()).path("admissionW");
                             if (have == null || !adm.isIntegralNumber()) continue;
+                            // the start value: the station has no watermark yet, so nothing it accepts is late or early against one
+                            if (adm.asLong() == -Json.MAX_SAFE) continue;
                             for (JsonNode m : v.path("members")) {
                                 if (!m.path("sourceTs").isIntegralNumber() || !"accepted".equals(have.get("member:" + m.path("metric").asText()))) continue;
                                 long late = adm.asLong() - m.get("sourceTs").asLong();
