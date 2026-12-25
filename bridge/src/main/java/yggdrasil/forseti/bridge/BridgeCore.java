@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -36,6 +37,10 @@ import org.eclipse.tahu.message.model.MetricDataType;
  *
  * <p>Data of a connection whose NBIRTH the bridge never observed is never written as a process message (plan D4): it goes to the
  * dead-letter, and the edge's next NDEATH yields the birthless {@code session-ambiguous} once per device that data named, or nothing.
+ *
+ * <p>A device registered for Q-wire event v2 (joining results, a draft) sends records of events, not samples. The bridge checks what each
+ * message shows by itself ({@link JoiningRecord}) and writes its kind and group with it. Such records of a device that is not registered
+ * are dead-lettered, so none reaches the engine as a sample before someone has registered the device.
  */
 public final class BridgeCore {
     public static final String SEQ_GAP = "seq-gap", SESSION_DOWN = "session-down", SESSION_UP = "session-up", STALE_DEATH = "stale-death",
@@ -43,18 +48,26 @@ public final class BridgeCore {
 
     /** Dead-letter reasons; every dead-lettered frame is dead-lettered exactly once. */
     public static final String MALFORMED = "malformed", ALIAS_ONLY = "alias-only", BIRTHLESS = "birthless", MISSING_BIRTH = "missing-birth",
-        NO_DEVICE = "no-device", MALFORMED_SAMPLE = "malformed-sample-number", UNSUPPORTED_TYPE = "unsupported-message-type", REPEAT_DEATH = "repeat-death";
+        NO_DEVICE = "no-device", MALFORMED_SAMPLE = "malformed-sample-number", UNSUPPORTED_TYPE = "unsupported-message-type", REPEAT_DEATH = "repeat-death",
+        MALFORMED_JOINING = "malformed-joining-record", UNREGISTERED_JOINING = "unregistered-joining-device";
 
     private static final int SEQ_MOD = 256;
 
     private final Map<String, String> pins;
+    private final Set<String> joining;
     private final Map<String, Edge> edges = new HashMap<>();
     private final Set<String> unpinned = new TreeSet<>();
     /** Identity of every born stale-death and session-ambiguous emitted, to the payload digest of the death that made it. */
     private final Map<String, String> deaths = new HashMap<>();
 
     /** @param pins pinned {@code definitionSha256} per device (the generation pin); a device without a pin is not compared. */
-    public BridgeCore(Map<String, String> pins) { this.pins = Map.copyOf(pins); }
+    public BridgeCore(Map<String, String> pins) { this(pins, Set.of()); }
+
+    /** @param joining the devices registered for Q-wire event v2: every DDATA of theirs is checked as a joining record */
+    public BridgeCore(Map<String, String> pins, Set<String> joining) {
+        this.pins = Map.copyOf(pins);
+        this.joining = Set.copyOf(joining);
+    }
 
     /** Devices that came up in this run without a pin (recorded in the run record when the bridge runs without a routing manifest). */
     public Set<String> unpinnedSeen() { return Set.copyOf(unpinned); }
@@ -72,6 +85,7 @@ public final class BridgeCore {
         boolean ended;
         boolean unseen;           // ended because the bridge itself lost the broker; its death, if one comes, is already covered
         final Set<String> bornDevices = new LinkedHashSet<>();          // devices that came up under the latest birth
+        final Set<String> joiningDevices = new HashSet<>();             // devices whose DBIRTH under the latest birth carries record_kind
         final Map<String, Long> deviceSeq = new LinkedHashMap<>();       // every device of the connection and its last seq
         final List<PendingGap> pending = new ArrayList<>();
         Long lastEventTime;       // event time of the last received telemetry message (DBIRTH or DDATA) of the connection that had one
@@ -177,6 +191,7 @@ public final class BridgeCore {
             cur.rebirth = true;
             cur.definitionSha256 = sha256(bytes);
             cur.bornDevices.clear();
+            cur.joiningDevices.clear();
             cur.pending.clear();
         } else {
             boolean strict = false;
@@ -216,7 +231,8 @@ public final class BridgeCore {
             out.add(dead(f, birthlessRun(e, MISSING_BIRTH).reason, t.edge(), t.device()));
             return;
         }
-        Long et = p.aliasOnly() ? null : eventTime(p);
+        if (JoiningRecord.marks(p)) c.joiningDevices.add(t.device());
+        Long et = p.aliasOnly() || joins(c, t, p) ? null : eventTime(p);   // a joining DBIRTH has no event time, only its birth time
         up(c, t, seq, out);
         gap(e, c, t, seq, et, out);
         // A DBIRTH is never written as a process message; its member timestamps are observations of the session. An alias-only one
@@ -231,28 +247,41 @@ public final class BridgeCore {
         if (!e.covered()) { birthlessData(e, t, f, seq, BIRTHLESS, out); return; }
         Connection c = e.current;
         SampleNumber sample = null;
-        boolean broken = false;
-        if (!p.aliasOnly()) try { sample = SampleNumber.of(p, c.definitionSha256); } catch (SampleNumber.Broken x) { broken = true; }
+        JoiningRecord record = null;
+        boolean joins = joins(c, t, p), broken = false;
+        if (!p.aliasOnly()) try {
+            sample = SampleNumber.of(p, c.definitionSha256);
+            if (joins) record = JoiningRecord.of(t.group(), p, sample);
+        } catch (SampleNumber.Broken x) { broken = true; }
         // seq returning to 0 without an NBIRTH (an expected wrap 255 -> 0 is not one): the signal, handled like any later birthless data.
         // Not for a numbered sample: Muninn's births take 0 and 1, so its data has 0 only after a wrap, and what was lost before it is a gap.
         if (seq == 0 && e.expectedSeq != 0 && sample == null) { birthlessData(e, t, f, seq, MISSING_BIRTH, out); return; }
         // A replayed sample is older than the session's live ones and a broken message has no usable time: neither is the last
         // observation, nor a bound of a seq-gap, which then waits for the next live message. Both still consume their seq.
-        Long et = p.aliasOnly() || broken || (sample != null && sample.historical()) ? null : eventTime(p);
+        // Of a joining device only a result has an event time; its other records carry Muninn's clock.
+        boolean untimed = joins && (record == null || !record.recordKind().equals(JoiningRecord.RESULT));
+        Long et = p.aliasOnly() || broken || untimed || (sample != null && sample.historical()) ? null : eventTime(p);
         if (t.device() != null && !c.bornDevices.contains(t.device())) up(c, t, seq, out);   // its DBIRTH was lost: the data names it
         gap(e, c, t, seq, et, out);
         if (t.device() != null) c.deviceSeq.put(t.device(), seq);
         observe(e, c, et);
         if (p.aliasOnly()) { out.add(dead(f, ALIAS_ONLY, t.edge(), t.device())); return; }
         if (t.device() == null) { out.add(dead(f, NO_DEVICE, t.edge(), null)); return; }   // NDATA: no device to key it
-        if (broken) { out.add(dead(f, MALFORMED_SAMPLE, t.edge(), t.device())); return; }
+        if (broken) { out.add(dead(f, joins ? MALFORMED_JOINING : MALFORMED_SAMPLE, t.edge(), t.device())); return; }
+        if (joins && !joining.contains(t.device())) { out.add(dead(f, UNREGISTERED_JOINING, t.edge(), t.device())); return; }
         List<Emitted.Member> members = new ArrayList<>();
         for (SparkplugPayloads.DecodedMetric m : p.metrics())
             members.add(new Emitted.Member(m.name(), value(m), SparkplugPayloads.property(m.properties(), SparkplugPayloads.UA_STATUSCODE),
                 SparkplugPayloads.property(m.properties(), SparkplugPayloads.QUALITY), m.timestamp(),
-                SparkplugPayloads.property(m.properties(), SparkplugPayloads.UA_SERVER_TIMESTAMP), missingReason(m)));
+                SparkplugPayloads.property(m.properties(), SparkplugPayloads.UA_SERVER_TIMESTAMP), missingReason(m),
+                joins && m.type() != null ? m.type().toString() : null));
         out.add(new Emitted.ProcessMessage(t.edge(), t.device(), c.latestBirth(), c.bdSeq, seq, p.timestamp(), f.receivedAt(),
-            c.definitionSha256, List.copyOf(members), sample));
+            c.definitionSha256, List.copyOf(members), sample, record));
+    }
+
+    /** Whether a device's messages are records of Q-wire event v2: it is registered, its DBIRTH said so, or the message itself does. */
+    private boolean joins(Connection c, SparkplugTopic t, SparkplugPayloads.Decoded p) {
+        return (t.device() != null && (joining.contains(t.device()) || c.joiningDevices.contains(t.device()))) || JoiningRecord.marks(p);
     }
 
     private void ndeath(Edge e, SparkplugTopic t, Frame f, SparkplugPayloads.Decoded p, List<Emitted> out) {

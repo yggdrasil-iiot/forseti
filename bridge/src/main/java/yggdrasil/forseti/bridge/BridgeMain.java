@@ -8,7 +8,9 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -19,6 +21,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <pre>
  * forseti-bridge --mqtt tcp://host:1883 --kafka host:9092 [--client-id id] [--pins pins.json] [--routing routing.json]
+ *   [--joining-devices joining.json]
  *   [--messages-topic ot.messages] [--sessions-topic ot.sessions] [--dead-letter-topic ot.dead-letter]
  *   [--hold-ms N [--hold-start-ms M]] [--source-offset-ms N] [--hold-death edge] [--raw-log frames.jsonl] [--run-record run.json]
  *   [--queue 10000] [--buffer-bytes 33554432] [--stop-file stop] [--reconnect true]
@@ -33,7 +36,8 @@ import java.util.concurrent.TimeUnit;
  * Windows a terminated process runs no shutdown hook): the bridge checks for the file between frames and stops as on SIGTERM.
  * {@code pins.json} is a JSON object from device to the pinned {@code definitionSha256}. With {@code --routing} (the routing manifest,
  * which preflight always passes) every routed device must have a pin, or the bridge exits 2 naming the devices; without it the run
- * record lists the devices that came up unpinned. Without {@code --hold-ms} and
+ * record lists the devices that came up unpinned. {@code joining.json} is a JSON array of the devices that send joining results (Q-wire
+ * event v2); each must have a pin, or the bridge exits 2. List a device only when the engine keeps such records out of its samples. Without {@code --hold-ms} and
  * {@code --source-offset-ms} no D3 stage runs. {@code --hold-death <edge>} runs the one input stage, {@link DeathAfterBirthStage}
  * (injection 25(a)): the edge's first NDEATH after a birth is handed to the core only after the edge's next NBIRTH; without it the
  * core sees every frame in arrival order.
@@ -48,7 +52,7 @@ public final class BridgeMain {
             a.put(args[i].substring(2), args[++i]);
         }
         for (String k : a.keySet())
-            if (!List.of("mqtt", "kafka", "client-id", "pins", "routing", "messages-topic", "sessions-topic", "dead-letter-topic", "hold-ms", "hold-start-ms",
+            if (!List.of("mqtt", "kafka", "client-id", "pins", "routing", "joining-devices", "messages-topic", "sessions-topic", "dead-letter-topic", "hold-ms", "hold-start-ms",
                 "source-offset-ms", "hold-death", "raw-log", "run-record", "queue", "buffer-bytes", "stop-file", "reconnect").contains(k)) usage("unknown option --" + k);
         if (!a.containsKey("mqtt") || !a.containsKey("kafka")) usage("--mqtt and --kafka are required");
         if (a.containsKey("hold-start-ms") && !a.containsKey("hold-ms")) usage("--hold-start-ms needs --hold-ms");
@@ -70,7 +74,10 @@ public final class BridgeMain {
             List<String> missing = unpinned(routingDevices(Path.of(a.get("routing"))), pins);
             if (!missing.isEmpty()) usage("devices of the routing manifest without a pin: " + String.join(", ", missing));
         }
-        BridgeCore core = new BridgeCore(pins);
+        Set<String> joining = joiningDevices(a.get("joining-devices"));
+        List<String> unpinnedJoining = unpinned(List.copyOf(joining), pins);
+        if (!unpinnedJoining.isEmpty()) usage("joining devices without a pin: " + String.join(", ", unpinnedJoining));
+        BridgeCore core = new BridgeCore(pins, joining);
 
         RunRecord run = new RunRecord();
         FrameQueue queue = new FrameQueue(Integer.parseInt(a.getOrDefault("queue", "10000")), 10_000);
@@ -151,6 +158,19 @@ public final class BridgeMain {
             m.put(x.getKey(), x.getValue().textValue());
         }
         return m;
+    }
+
+    /** The devices registered for joining results; none without the option. */
+    static Set<String> joiningDevices(String file) throws java.io.IOException {
+        if (file == null) return Set.of();
+        JsonNode n = new ObjectMapper().readTree(Files.readAllBytes(Path.of(file)));
+        if (!n.isArray() || n.isEmpty()) throw new IllegalArgumentException("joining devices: a JSON array of device paths expected");
+        Set<String> s = new TreeSet<>();
+        for (JsonNode d : n) {
+            if (!d.isTextual() || d.textValue().isEmpty()) throw new IllegalArgumentException("joining devices: not a device path: " + d);
+            s.add(d.textValue());
+        }
+        return s;
     }
 
     private static void usage(String why) {
