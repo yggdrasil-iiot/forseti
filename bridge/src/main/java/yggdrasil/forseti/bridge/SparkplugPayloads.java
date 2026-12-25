@@ -20,7 +20,10 @@ import org.eclipse.tahu.protobuf.SparkplugBProto;
  *  asks for a rebirth.
  *
  *  <p>Presence is read from the protobuf itself, not from Tahu's model: whether a metric has a name (alias-only input is refused, Decision
- *  13) and whether it has a timestamp (a missing source timestamp is never filled). Tahu's model converts the values and properties. */
+ *  13) and whether it has a timestamp (a missing source timestamp is never filled). Tahu's model converts the values and properties.
+ *
+ *  <p>A timestamp or seq outside 0..2^53-1, which no reader of the bridge's records accepts, is read as absent, as {@link #integral} reads
+ *  such a property: a message that needs it is then malformed, and a metric keeps its value without a source timestamp. */
 final class SparkplugPayloads {
     static final String GOVERNED_DEFINITION = "governed_definition";
     static final String BD_SEQ = "bdSeq";
@@ -42,10 +45,10 @@ final class SparkplugPayloads {
         Malformed(String m, Throwable c) { super(m, c); }
     }
 
-    /** One metric: its name (null for an alias-only metric), Tahu type and value, and its own timestamp only when the wire carries one. */
+    /** One metric: its name (null for an alias-only metric), Tahu type and value, and its own timestamp only when the wire carries a usable one. */
     record DecodedMetric(String name, boolean aliasOnly, MetricDataType type, Object value, boolean isNull, Long timestamp, PropertySet properties, boolean historical) {}
 
-    /** A decoded payload: timestamp and seq as on the wire (null when absent), and its metrics in wire order. */
+    /** A decoded payload: timestamp and seq as on the wire (null when absent or unusable), and its metrics in wire order. */
     record Decoded(Long timestamp, Long seq, List<DecodedMetric> metrics) {
         boolean aliasOnly() { for (DecodedMetric m : metrics) if (m.aliasOnly()) return true; return false; }
         DecodedMetric metric(String name) { for (DecodedMetric m : metrics) if (name.equals(m.name())) return m; return null; }
@@ -55,8 +58,8 @@ final class SparkplugPayloads {
         SparkplugBProto.Payload proto;
         try { proto = SparkplugBProto.Payload.parseFrom(raw); }
         catch (Exception e) { throw new Malformed("not a Sparkplug B payload: " + e.getMessage(), e); }
-        Long ts = proto.hasTimestamp() ? proto.getTimestamp() : null;
-        Long seq = proto.hasSeq() ? proto.getSeq() : null;
+        Long ts = proto.hasTimestamp() ? integral(proto.getTimestamp()) : null;
+        Long seq = proto.hasSeq() ? integral(proto.getSeq()) : null;
         boolean aliasOnly = false;
         for (SparkplugBProto.Payload.Metric m : proto.getMetricsList()) {
             if (!m.hasName()) {
@@ -68,7 +71,7 @@ final class SparkplugPayloads {
         if (aliasOnly) {
             // Without a name Tahu cannot resolve the type of a data metric; the frame is refused whole, so only presence is kept.
             for (SparkplugBProto.Payload.Metric m : proto.getMetricsList())
-                out.add(new DecodedMetric(m.hasName() ? m.getName() : null, !m.hasName(), null, null, false, m.hasTimestamp() ? m.getTimestamp() : null, null, m.getIsHistorical()));
+                out.add(new DecodedMetric(m.hasName() ? m.getName() : null, !m.hasName(), null, null, false, m.hasTimestamp() ? integral(m.getTimestamp()) : null, null, m.getIsHistorical()));
             return new Decoded(ts, seq, List.copyOf(out));
         }
         SparkplugBPayload payload;
@@ -80,7 +83,7 @@ final class SparkplugPayloads {
             Metric m = metrics.get(i);
             SparkplugBProto.Payload.Metric w = proto.getMetrics(i);
             out.add(new DecodedMetric(w.getName(), false, m.getDataType(), m.getValue(), Boolean.TRUE.equals(m.isNull()),
-                w.hasTimestamp() ? w.getTimestamp() : null, m.getProperties(), w.getIsHistorical()));
+                w.hasTimestamp() ? integral(w.getTimestamp()) : null, m.getProperties(), w.getIsHistorical()));
         }
         return new Decoded(ts, seq, List.copyOf(out));
     }
