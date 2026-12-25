@@ -54,6 +54,9 @@ The raw partitions of the declared devices are dedicated 5, 1, 3, 4, 2 and share
 to the subscribed raw partitions of each placement. Because the owner is a rotation of `partition mod n`, the result does not depend on
 the topic name whenever the subscribed partitions are pairwise distinct mod n, which holds for every row above; the step-3 placement
 {1, 2, 4, 5} at n = 4 has 1 and 5 equal mod 4, so one reader gets two splits and another none for any topic name.
+Both Flink jobs refuse to start on such a layout with the error `source-split-layout`, and the Flink gate refuses it before
+starting a cluster. The recordings `smoke`, `smoke-plc`, and `smoke-incident` have this placement, so they cannot be replayed on
+Flink.
 
 ## Engine notes for comparison item 7: keyed subtasks of the stations
 

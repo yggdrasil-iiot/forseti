@@ -1,6 +1,8 @@
 package yggdrasil.forseti.engine.flink.spike;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,6 +32,7 @@ import org.apache.flink.connector.kafka.source.split.KafkaPartitionSplit;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import yggdrasil.forseti.engine.flink.job.JobSettings;
 
 /**
  * Spec line 762, Flink Kafka source split ownership (docs/ENGINE-ASSUMPTIONS.md, F1): for both governed raw placements
@@ -87,6 +90,27 @@ class KafkaSplitOwnerSpikeTest {
       withOne += owned.getOrDefault(reader, List.of()).size() == 1 ? 1 : 0;
     }
     assertEquals(2, withOne, topic + ": " + owned);
+  }
+
+  /** The jobs' refusal ({@link JobSettings#requireOneSplitEach}) against the pinned enumerator, on every set of the six partitions: refused
+   *  exactly when a reader would not get one split. */
+  @ParameterizedTest
+  @ValueSource(strings = {"ot.messages", "flink-smoke-628aa126.ot.messages", "mfg.occupancy"})
+  void theJobsRefuseExactlyTheLayoutsThatLeaveAReaderWithoutASplit(String topic) throws Exception {
+    int refused = 0;
+    for (int set = 1; set < 64; set++) {
+      List<Integer> partitions = new ArrayList<>();
+      for (int p = 0; p < 6; p++) if ((set >> p & 1) == 1) partitions.add(p);
+      Map<Integer, List<Integer>> owned = assign(topic, partitions, partitions.size());
+      boolean oneEach = owned.size() == partitions.size();
+      if (oneEach) JobSettings.requireOneSplitEach(Map.of(topic, partitions));
+      else {
+        refused++;
+        var e = assertThrows(IllegalStateException.class, () -> JobSettings.requireOneSplitEach(Map.of(topic, partitions)), topic + " " + partitions + ": " + owned);
+        assertTrue(e.getMessage().startsWith("source-split-layout: " + topic + " partitions " + partitions), e.getMessage());
+      }
+    }
+    assertTrue(refused > 0 && refused < 63, "refused " + refused);
   }
 
   /** Reader -> partitions the pinned enumerator assigns to it for {@code topic} at {@code parallelism}. */
