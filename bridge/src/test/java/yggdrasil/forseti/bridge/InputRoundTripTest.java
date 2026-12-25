@@ -53,6 +53,11 @@ class InputRoundTripTest {
             device("DDATA", E, D, 4, t + 2050, BridgeCoreTest.mixed(t + 2000))));
         // Q-wire v1 missing members (QWireMissingReasonTest): every reason, an unknown one, none, next to members with a value.
         runs.add(List.of(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), QWireMissingReasonTest.ddataOf(2, QWireMissingReasonTest.T + 50, QWireMissingReasonTest.cases())));
+        // Q-wire event v2 (QWireJoiningTest): the kind, the group and the member types reach both readers, which ignore them so far.
+        BridgeCore joining = QWireJoiningTest.born(QWireJoiningTest.core());
+        long seq = 2;
+        for (String id : List.of("result-complete", "result-replayed", "opened", "unknown-record-kind"))
+            for (Emitted e : joining.accept(QWireJoiningTest.data(seq++, QWireJoiningTest.message(id)))) l.add(Records.encode(e, Records.Topics.DEFAULT));
         for (List<Frame> run : runs) {
             BridgeCore core = new BridgeCore(Map.of());
             for (Frame f : run) for (Emitted e : core.accept(f)) l.add(Records.encode(e, Records.Topics.DEFAULT));

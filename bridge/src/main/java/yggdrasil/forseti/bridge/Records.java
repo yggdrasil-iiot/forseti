@@ -75,6 +75,10 @@ public final class Records {
                 safe(g, "sampleSeq", m.sample().seq());
                 if (m.sample().historical()) g.writeBooleanField("isHistorical", true);
             }
+            if (m.joining() != null) {   // Q-wire event v2: written only for a joining record
+                g.writeStringField("group", m.joining().group());
+                g.writeStringField("recordKind", m.joining().recordKind());
+            }
             g.writeArrayFieldStart("members");
             for (Emitted.Member x : m.members()) {
                 g.writeStartObject();
@@ -87,6 +91,7 @@ public final class Records {
                 if (x.serverTs() != null) safe(g, "serverTs", x.serverTs());
                 // Q-wire v1: written only on a member whose value is null on the wire, last, so every other member keeps its v0 bytes.
                 if (x.missingReason() != null) g.writeStringField("missingReason", x.missingReason());
+                if (x.type() != null) g.writeStringField("type", x.type());
                 g.writeEndObject();
             }
             g.writeEndArray();
