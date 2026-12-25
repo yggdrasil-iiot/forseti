@@ -40,7 +40,8 @@ import yggdrasil.forseti.replay.kafka.KafkaGenerationStore;
  *
  * <p>The job refuses to start, as spec 575 requires of every job, on a generation that {@code forseti.generations} does not hold as
  * registered ({@code generation-unregistered}), on a retired one ({@code generation-retired}), and on a rule set whose digest is not
- * the registered one ({@code generation-rules-mismatch}).
+ * the registered one ({@code generation-rules-mismatch}). It also refuses subscribed partitions that the Kafka source cannot spread one
+ * to a subtask ({@code source-split-layout}, {@link #requireOneSplitEach}).
  */
 public final class JobSettings implements Serializable {
   private static final long serialVersionUID = 1L;
@@ -161,6 +162,9 @@ public final class JobSettings implements Serializable {
       ArrayNode a = subscribed.putArray(t);
       for (String s : stations) a.add(routing.partitionOf(s));
     }
+    Map<String, List<Integer>> layout = new LinkedHashMap<>();
+    subscribed.fields().forEachRemaining(e -> { List<Integer> l = new ArrayList<>(); e.getValue().forEach(p -> l.add(p.intValue())); layout.put(e.getKey(), l); });
+    requireOneSplitEach(layout);
 
     Pins pins = EngineContract.pins(rules, definitions, new Pins.Job(ENGINE, ENGINE_VERSION, artifact, Json.text(spec, "runId"),
         "payload", TextNode.valueOf("off"), routing.routingDigest()));
@@ -202,6 +206,22 @@ public final class JobSettings implements Serializable {
     n.set("generationsReader", generationsReader);   // the job's own forseti.generations reader (spec 708), recorded in the job settings
     n.put("causeKind", Envelope.causeKind(spec.path("causeKind").asText(Envelope.ONLINE)));
     return of(n);
+  }
+
+  /** Refuses subscriptions (topic -> partitions) that would leave a source subtask without a split. The jobs read n partitions with n
+   *  subtasks, and the Kafka source gives partition p to subtask {@code (offset of the topic + p) mod n} (docs/ENGINE-ASSUMPTIONS.md, F1),
+   *  so two partitions with one remainder modulo n share a subtask and another gets none. On raw telemetry the idle one holds the
+   *  watermark at its start value (F2): the job would run without an error and never settle a visit. */
+  public static void requireOneSplitEach(Map<String, List<Integer>> subscribed) {
+    for (Map.Entry<String, List<Integer>> e : subscribed.entrySet()) {
+      int n = e.getValue().size();
+      Map<Integer, Integer> taken = new HashMap<>();
+      for (int p : e.getValue()) {
+        Integer other = taken.putIfAbsent(p % n, p);
+        if (other != null) throw new IllegalStateException("source-split-layout: " + e.getKey() + " partitions " + e.getValue() + " cannot be read one per source subtask: "
+            + other + " and " + p + " have the same remainder modulo " + n + ", so one subtask would get both and another none");
+      }
+    }
   }
 
   /** The digest of the engine path this class runs from ({@link EngineContract#engineArtifactSha256} of the directory of its jar),

@@ -257,6 +257,7 @@ final class FlinkRun {
       Map<String, List<Integer>> written = new LinkedHashMap<>();
       for (String t : EngineContract.STAGE1_TOPICS) written.put(t, t.equals(InputParser.OCCUPANCY) && !occupancyRead ? List.of() : routing.subscribed(t));
       written.put(InputParser.INCIDENTS, routing.subscribed(InputParser.INCIDENTS));
+      JobSettings.requireOneSplitEach(written);   // the jobs refuse it too; here before a cluster starts, with the reason as the run's failure
       String runId = UUID.randomUUID().toString(), artifact = JobSettings.engineArtifact();
       Pins pins = EngineContract.pins(rules, rec.manifest().path("definitions"),
           new Pins.Job(JobSettings.ENGINE, JobSettings.ENGINE_VERSION, artifact, runId, "payload", TextNode.valueOf("off"), routing.routingDigest()));
