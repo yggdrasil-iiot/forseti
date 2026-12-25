@@ -285,7 +285,7 @@ final class RunFold implements Closeable {
             findings.add("J-PROGRESS-ORDER", label + " " + key + ": a disposition after the progress of cut " + p.lastProgress.path("cutId").asLong() + " it belongs to");
         rows.merge(p.topic, 1L, Long::sum);
         ledger.put(key, new Disp(p.topic, name(k.path("inputTopic").asText()), k.path("inputPartition").asInt(), k.path("inputOffset").asLong(), name(k.path("part").asText()),
-            keyText(body.path("identity")), name(body.path("disposition").asText(null)), name(body.path("reason").asText(null)), rev, cutId, digest));
+            identityText(body.path("identity"), k), name(body.path("disposition").asText(null)), name(body.path("reason").asText(null)), rev, cutId, digest));
     }
 
     /** Whether a business row belongs to the cut that progress {@code p} closed or an earlier one (then it must precede {@code p}): its
@@ -309,6 +309,17 @@ final class RunFold implements Closeable {
     }
 
     static String keyText(JsonNode key) { return Canonical.utf8(Canonical.bytes(key)); }
+
+    /** The identity of a disposition as the oracle names it. The journal writes null for an input that could not be read (the journal
+     *  contract); such an input is told apart by its origin, which the row's key holds. */
+    static String identityText(JsonNode identity, JsonNode key) {
+        if (!identity.isNull()) return keyText(identity);
+        ObjectNode origin = Json.object();
+        origin.set("topic", key.path("inputTopic"));
+        origin.set("partition", key.path("inputPartition"));
+        origin.set("offset", key.path("inputOffset"));
+        return keyText(origin);
+    }
 
     /** After the last cut: a row after the last progress of a partition is a row after its cut's progress. */
     void finish() throws IOException {
