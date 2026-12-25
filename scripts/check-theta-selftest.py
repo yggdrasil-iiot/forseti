@@ -3,16 +3,20 @@
 usage: python -I scripts/check-theta-selftest.py <report.json> <run>
 
 The self-test runs control theta on one restart shard with -Dforseti.selftest.thetaRefusal=<run>, which makes the stage-2 job of that
-run's first attempt refuse at its first cut. Passes (exit 0) only when the report's theta findings show that run retried: exactly one
-invalid attempt, attempt 1, whose reason is the theta refusal and names the self-test; the run's valid attempt is 2; the run did not
-fail; and it still has a duplicate, loss or revision-gap finding. check-control-report.py checks the control verdict itself. Prints one
-line either way.
+run's first attempt refuse at its first cut. Passes (exit 0) only when the report's theta findings show that run retried: attempt 1 is
+invalid, and its reason is the theta refusal and names the self-test; every later invalid attempt missed the kill window, because a
+periodic checkpoint completed between the batch and the kill (RestartInjector.killDuringCut); the valid attempt is the next one; the
+run did not fail; and it still has a duplicate, loss or revision-gap finding. A later attempt that is invalid for any other reason
+fails. check-control-report.py checks the control verdict itself. Prints one line either way.
 """
 import json
+import re
 import sys
 
 THETA_REFUSAL = "theta: stage 2 refused disagreeing evidence topics before the gate observed the run"
 SELFTEST = "self-test refusal (selftestRefusal)"
+# RestartInjector's reason for a kill that came after the next checkpoint. That checkpoint is periodic, so the self-test cannot rule it out.
+MISSED_WINDOW = re.compile(r"theta: a checkpoint completed between batch \d+ and the kill \(before (?:\d+|null), on disk \d+\)")
 
 
 def main(path, run):
@@ -29,16 +33,19 @@ def main(path, run):
     x = entries[0]
     problems = []
     invalid = x.get("invalidAttempts") or []
-    if len(invalid) != 1:
-        problems.append(f"{len(invalid)} invalid attempts, 1 expected")
-    else:
-        reason = invalid[0].get("reason") or ""
-        if invalid[0].get("attempt") != 1:
-            problems.append(f"invalid attempt {invalid[0].get('attempt')}, 1 expected")
-        if not reason.startswith(THETA_REFUSAL) or SELFTEST not in reason:
-            problems.append(f"invalid attempt reason {reason!r}")
-    if x.get("attempt") != 2:
-        problems.append(f"valid attempt {x.get('attempt')}, 2 expected")
+    if not invalid:
+        problems.append("no invalid attempt, attempt 1 expected")
+    for no, a in enumerate(invalid, 1):
+        reason = a.get("reason") or ""
+        if a.get("attempt") != no:
+            problems.append(f"invalid attempt {a.get('attempt')}, {no} expected")
+        if no == 1 and (not reason.startswith(THETA_REFUSAL) or SELFTEST not in reason):
+            problems.append(f"invalid attempt 1 reason {reason!r}, the self-test refusal expected")
+        if no > 1 and not MISSED_WINDOW.fullmatch(reason):
+            problems.append(f"invalid attempt {no} reason {reason!r}, only a missed kill window allowed")
+    valid = max(len(invalid), 1) + 1
+    if x.get("attempt") != valid:
+        problems.append(f"valid attempt {x.get('attempt')}, {valid} expected")
     if "failure" in x:
         problems.append(f"failure {x['failure']!r}")
     if not x.get("findings"):
@@ -46,7 +53,8 @@ def main(path, run):
     if problems:
         print(f"theta self-test {run}: FAIL: " + "; ".join(problems))
         return 1
-    print(f"theta self-test {run}: PASS: attempt 1 refused by the self-test and recorded invalid, attempt 2 valid, findings {x['findings']}")
+    missed = f", {len(invalid) - 1} more invalid (a checkpoint completed before the kill)" if len(invalid) > 1 else ""
+    print(f"theta self-test {run}: PASS: attempt 1 refused by the self-test and recorded invalid{missed}, attempt {valid} valid, findings {x['findings']}")
     return 0
 
 
