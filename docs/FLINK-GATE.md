@@ -29,6 +29,8 @@ java -Xmx3g -Dforseti.engine.path=engine-flink/target/engine -jar cli/target/for
 python -I scripts/check-control-report.py build/flink-controls/first-wins/inj-stage1/report.json $? first-wins inj-stage1
 ```
 
+On 2026-12-25, the control theta self-test (`flink-theta-selftest`) failed once on a developer machine while other test suites were running at the same time. It passed when run alone and passed in CI; run it alone when running locally.
+
 ## Requirements
 
 ```bash

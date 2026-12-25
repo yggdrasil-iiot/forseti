@@ -101,12 +101,13 @@ public final class Stage1State {
     public Long admissionW() { return admissionW; }
     public long progressCount() { return progressCount; }
     /** Visits with online state: arrivals whose deliveries are stored ({@code occupancy-join}); under {@code plc-stamped} the visit IDs
-     *  with a valid {@code VisitPresent=true} snapshot whose visit did not expire. */
+     *  with a valid, uncontradicted {@code VisitPresent=true} snapshot whose visit did not expire. */
     public int onlineVisits() {
         if (PlcStamped.MODE.equals(mode)) {
             Set<String> gone = new HashSet<>(), ids = new TreeSet<>();
             expired.values().forEach(x -> { if (PlcStamped.MODE.equals(x.visitRef().path("mode").asText())) gone.add(x.visitRef().path("visitId").asText()); });
-            snapshots.values().forEach(x -> { if (x.valid() && Boolean.TRUE.equals(x.present()) && !gone.contains(x.visitId())) ids.add(x.visitId()); });
+            snapshots.devices().values().forEach(d -> ids.addAll(d.present.keySet()));
+            ids.removeAll(gone);
             return ids.size();
         }
         return (int) deliveries.values().stream().filter(Occupancy::hasArrivingVariant).count();

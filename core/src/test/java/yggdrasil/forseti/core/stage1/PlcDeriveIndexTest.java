@@ -66,6 +66,24 @@ class PlcDeriveIndexTest {
         return b.toString();
     }
 
+    static List<Object> said(Stage1State.Snapshot x) { return List.of(x.unitId(), x.visitId(), x.present()); }
+
+    @Test
+    void aContradictedSnapshotStaysOutWhenOnlyItsRivalCouldLeave() {
+        PlcStamped plc = new PlcStamped(Fixtures.plc());
+        Stage1State s = new Stage1State(1, S1, 0, PlcStamped.MODE);
+        s.snapshots.put("a", new Stage1State.Snapshot(S1, 5L, true, true, UNITS[0], "V1", true, null, "d", "r", Json.object()));
+        assertEquals(1, plc.derive(s).visits.size());
+        s.snapshots.put("b", new Stage1State.Snapshot(S1, 5L, true, true, UNITS[0], "V2", true, null, "d", "r", Json.object()));
+        assertEquals(0, plc.derive(s).visits.size());
+        s.snapshots.removeIf(x -> x.visitId().equals("V2"));
+        assertEquals(2, s.snapshots.size());
+        assertEquals(0, plc.derive(s).visits.size());
+        s.snapshots.removeIf(x -> true);
+        assertEquals(0, s.snapshots.size());
+        assertTrue(s.snapshots.devices().isEmpty());
+    }
+
     private record Part(String device, long start, Long close, boolean change, long lastTrue, boolean trueAfterClose, String unitAtStart, boolean witnessed) {}
 
     /** P2 over every stored snapshot, sorted again: the derivation before the index, kept as the reference. */
@@ -78,7 +96,10 @@ class PlcDeriveIndexTest {
         Map<String, List<Part>> parts = new TreeMap<>();
         Map<String, List<Stage1State.Snapshot>> ofVisit = new TreeMap<>();
         for (Map.Entry<String, List<Stage1State.Snapshot>> e : byDevice.entrySet()) {
-            List<Stage1State.Snapshot> l = e.getValue();
+            List<Stage1State.Snapshot> l = new ArrayList<>();
+            for (Stage1State.Snapshot x : e.getValue())   // a contradicted sourceTs counts for nothing
+                if (e.getValue().stream().allMatch(y -> !y.sourceTs().equals(x.sourceTs()) || said(y).equals(said(x)))) l.add(x);
+            if (l.isEmpty()) continue;
             l.sort(order);
             SortedSet<String> ids = new TreeSet<>();
             for (Stage1State.Snapshot x : l) {

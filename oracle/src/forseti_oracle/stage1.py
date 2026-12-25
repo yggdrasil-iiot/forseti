@@ -252,6 +252,12 @@ class Visit:
     overlap: bool = False
     # plc-stamped: per equipment [start, end) (end None while open; bound by the change snapshot when missing-visit-close)
     per_equipment: dict = field(default_factory=dict)
+    fixed: tuple | None = None      # (onlineExpiresAt, last cut read) of an expired plc-stamped visit
+    then: dict | None = None        # an expired visit's sessions by device as they were known when it expired, if more came later
+
+    def takes(self, s) -> bool:
+        """Whether the sample was delivered while the visit was online (spec 536)."""
+        return self.fixed is None or s.cut <= self.fixed[1] or s.admission is None or s.admission < self.fixed[0]
 
     @property
     def closed(self) -> bool:
@@ -462,6 +468,26 @@ def _overlaps(intervals, lo, hi) -> list:
     return [(a, b) for a, b in intervals if a < hi and b > lo and lo < hi]
 
 
+def claims_of(numbered: list) -> dict:
+    """The times each sample number was delivered with (S12) from what the messages said: a message that came with two numbers proves
+    neither, and one time per message, its largest over its deliveries."""
+    numbers: dict[str, set] = {}
+    for _, k, number, _, _ in numbered:
+        numbers.setdefault(k, set()).add(number)
+    claims: dict[tuple, set] = {}
+    timed: dict[tuple, int] = {}
+    for _, k, number, ts, untimed in numbered:
+        if len(numbers[k]) > 1:
+            continue
+        if untimed:
+            claims.setdefault(number, set()).add(None)
+        elif ts is not None:
+            timed[(number, k)] = max(ts, timed.get((number, k), ts))
+    for (number, _), ts in timed.items():
+        claims.setdefault(number, set()).add(ts)
+    return claims
+
+
 # --- samples ------------------------------------------------------------------------------------------------------------------
 
 
@@ -497,6 +523,8 @@ class Sample:
     mapping: object                 # rules.Member or None
     qclass: str
     conflict: bool = False          # measurement conflict
+    cut: int = 0                    # the cut it was delivered in, and the admissionW of that cut
+    admission: int | None = None
     row: dict | None = None
     candidate: object = None        # the quality-blind candidate Visit (or None)
     memo: dict = field(default_factory=new_memo, repr=False, compare=False)   # its delivery's memo
@@ -596,7 +624,7 @@ class Stage1:
         sessions: dict[str, list] = {}
         session_seen: dict[bytes, list] = {}
         messages: list[tuple[Delivery, inputs.Message]] = []
-        untimed: list[inputs.Message] = []       # numbered messages refused only for having no source time (S12)
+        untimed: list[tuple[Delivery, inputs.Message]] = []       # numbered messages refused only for having no source time (S12)
 
         for d in order:
             r = d.read
@@ -636,7 +664,7 @@ class Stage1:
                 if all(x.sourceTs is None for x in m.members):
                     disps.append(Disposition(d, MESSAGES, ident, "message", "rejected", "no-source-timestamp", _refs(d)))
                     if m.number is not None and m.definitionSha256 == self.definitions[m.device].get("sha256"):
-                        untimed.append(m)
+                        untimed.append((d, m))
                     continue
                 if m.definitionSha256 != self.definitions[m.device].get("sha256"):
                     disps.append(Disposition(d, MESSAGES, ident, "message", "rejected", "definition-mismatch", _refs(d)))
@@ -645,10 +673,10 @@ class Stage1:
         for disp in disps:
             if disp.delivery.topic == SESSIONS and disp.disposition == "accepted":
                 s = disp.delivery.read.parsed
-                sessions.setdefault(s.device, []).append(s)
+                sessions.setdefault(s.device, []).append((disp.delivery.cut, s))
 
         # samples: one per member of an accepted message; a definition-changed session rejects its messages
-        changed = {(s.edge, s.device, s.birthPublishTs, s.bdSeq) for ss in sessions.values() for s in ss if s.kind == "definition-changed"}
+        changed = {(s.edge, s.device, s.birthPublishTs, s.bdSeq) for ss in sessions.values() for _, s in ss if s.kind == "definition-changed"}
         samples_by_station: dict[str, list[Sample]] = {s: [] for s in self.rs.stations}
         sample_seen: dict[str, list] = {}      # sampleId -> [(content, Disposition)]
         sample_of: dict[str, Sample] = {}
@@ -698,14 +726,18 @@ class Stage1:
                     if skey in sample_of:
                         samples_by_station[station].remove(sample_of[skey])
                     smp = Sample(sid, skey, m.device, mem, m, admitted, self.by_metric.get((m.device, mem.metric)),
-                                 quality_class(mem.uaStatusCode, self.uncertain), memo=d.memo)
+                                 quality_class(mem.uaStatusCode, self.uncertain), cut=d.cut, admission=aw, memo=d.memo)
                     sample_of[skey] = smp
                     samples_by_station[station].append(smp)
-        # measurement conflicts: the same (device, metric, sourceTs) with another value or status code (spec 263)
+        # one delivery identity with two contents: no variant wins, so the sample is withdrawn and proves no measurement either (spec 235)
+        withdrawn = {k for k, seen in sample_seen.items() if any(x.disposition == "conflict" for _, x in seen)}
+        for k in withdrawn:
+            sample_of[k].conflict = True
+        # measurement conflicts: the same (device, metric, sourceTs) with another value or status code (spec 264)
         for station, ss in samples_by_station.items():
             triples: dict[tuple, set] = {}
             for s in ss:
-                if s.admitted and s.ts is not None:
+                if s.admitted and s.ts is not None and s.skey not in withdrawn:
                     triples.setdefault((s.device, s.member.metric, s.ts), set()).add((vkey(s.member.value), s.member.uaStatusCode))
             bad = {t for t, vs in triples.items() if len(vs) > 1}
             for s in ss:
@@ -721,32 +753,20 @@ class Stage1:
                             if disp.delivery not in quarantine:
                                 quarantine.append(disp.delivery)
 
-        # S12: the times each sample number was delivered with, from the admitted samples that are in no conflict
-        claims: dict[str, dict] = {}
-        numbers_of: dict[str, set] = {}          # message identity -> the numbers it came with; one that came with two proves neither
-        for m in [*untimed, *(m for _, m in messages)]:
-            if m.number is not None:
-                numbers_of.setdefault(key_text(inputs.message_id(m)), set()).add(m.number)
-        two = {k for k, n in numbers_of.items() if len(n) > 1}
-        for m in untimed:
-            if (m.edge, m.device, m.birthPublishTs, m.bdSeq) not in changed and (not two or key_text(inputs.message_id(m)) not in two):
-                claims.setdefault(m.device, {}).setdefault(m.number, set()).add(None)
-        timed: dict[tuple, int] = {}             # (device, number, message identity) -> its largest admitted time, over its deliveries
-        for d, m in messages:
-            if m.number is None or (m.edge, m.device, m.birthPublishTs, m.bdSeq) in changed or (two and key_text(inputs.message_id(m)) in two):
+        # S12: what each numbered message says, by delivery: (cut, message identity, number, its largest admitted time in no conflict)
+        said: dict[str, list] = {}
+        for d, m in [*untimed, *messages]:
+            if m.number is None or (m.edge, m.device, m.birthPublishTs, m.bdSeq) in changed:
                 continue
             ts = []
             for mem in m.members:
+                if mem.sourceTs is None:
+                    continue
                 skey = d.memo.get(("sample", mem.metric)) or key_text(inputs.sample_id(m, mem.metric))
                 smp = sample_of[skey]
-                if mem.sourceTs is not None and smp.admitted and not smp.conflict and all(x.reason != "identity-conflict" for _, x in sample_seen[skey]):
+                if smp.admitted and not smp.conflict and all(x.reason != "identity-conflict" for _, x in sample_seen[skey]):
                     ts.append(mem.sourceTs)
-            if ts:
-                k = (m.device, m.number, key_text(inputs.message_id(m)))
-                timed[k] = max(ts + [timed[k]] if k in timed else ts)
-        for (device, number, _), t in timed.items():
-            claims.setdefault(device, {}).setdefault(number, set()).add(t)
-        evidence = {dev: evidence_of(c, self.max_missing, self.P) for dev, c in claims.items()}
+            said.setdefault(m.device, []).append((d.cut, key_text(inputs.message_id(m)), m.number, max(ts, default=None), all(x.sourceTs is None for x in m.members)))
 
         # per station: visits, sessions, attribution, bodies
         work: dict[str, dict] = {}
@@ -762,24 +782,45 @@ class Stage1:
                     obs_times.setdefault(s.device, []).append(s.ts)
             for v in obs_times.values():
                 v.sort()
-            dev_sessions = {}
-            devices = {x for x in self.definitions if self.station_of(x) == station} | {x for x in sessions if self.station_of(x) == station}
-            for dev in sorted(devices):
-                times = obs_times.get(dev, [])
+            devices = sorted({x for x in self.definitions if self.station_of(x) == station} | {x for x in sessions if self.station_of(x) == station})
 
-                def before(t, times=times):
-                    i = bisect.bisect_left(times, t)
-                    return times[i - 1] if i > 0 else None
-                dev_sessions[dev] = sessions_of(sessions.get(dev, []), before, W)
-                if dev in evidence:
-                    apply_evidence(dev_sessions[dev], evidence[dev])
+            def known(cut, w):
+                """The sessions of every device from what was delivered up to a cut (None: all), at W1 = w."""
+                out = {}
+                for dev in devices:
+                    times = obs_times.get(dev, []) if cut is None else \
+                        sorted(s.ts for s in ss if s.device == dev and s.admitted and s.ts is not None and not s.conflict and s.cut <= cut)
+
+                    def before(t, times=times):
+                        i = bisect.bisect_left(times, t)
+                        return times[i - 1] if i > 0 else None
+                    out[dev] = sessions_of([s for c, s in sessions.get(dev, []) if cut is None or c <= cut], before, w)
+                    numbered = [x for x in said.get(dev, []) if cut is None or x[0] <= cut]
+                    if numbered:
+                        apply_evidence(out[dev], evidence_of(claims_of(numbered), self.max_missing, self.P))
+                return out
+            dev_sessions = known(None, W)
             occ_visits = visits_of(station, occ[station], self.rs.occupancy, W)
             if self.mode == "plc-stamped":
+                evidence = {dev: evidence_of(claims_of(said[dev]), self.max_missing, self.P) for dev in devices if dev in said}
                 vs = self.plc_visits_of(station, ss, W, disps, evidence)
                 if self.cross_check != "occupancy":
                     occ_visits = []
             else:
                 vs = occ_visits
+            # an expired visit stays as it was (spec 536): session events and sample numbers that came after its expiry do not reach it
+            cuts = sorted({c for dev in devices for c, _ in sessions.get(dev, [])} | {x[0] for dev in devices for x in said.get(dev, [])})
+            bounds = [(c, admission(c, station)) for c in cuts]
+            views: dict[int, dict] = {}
+            for v in vs:
+                expiry = (v.leave if v.leave is not None else v.enter) + self.H + self.L
+                if v.fixed is not None:
+                    expiry = v.fixed[0]
+                later = next(((c, aw) for c, aw in bounds if aw is not None and aw >= expiry), None)
+                if later is not None:
+                    if later[0] not in views:
+                        views[later[0]] = known(later[0] - 1, later[1])
+                    v.then = views[later[0]]
             self.attribute(station, ss, vs, dev_sessions, occ_visits)
             by_candidate: dict[int, list] = {}
             ref_texts: dict[int, str] = {}
@@ -789,7 +830,7 @@ class Stage1:
                 if s.candidate is not None:
                     by_candidate.setdefault(id(s.candidate), []).append(s)
             for v in vs:
-                body = self.work_record_body(v, by_candidate.get(id(v), []), dev_sessions, W)
+                body = self.work_record_body(v, by_candidate.get(id(v), []), dev_sessions if v.then is None else v.then, W)
                 work[key_text(v.ref)] = body
             visits_out[station] = vs
         return Result(work, rows, disps, visits_out, quarantine, digests)
@@ -920,6 +961,12 @@ class Stage1:
                 blind, blind_reason = self._pick(s.ts, self._candidates(s.ts, windows, starts))
                 s.candidate = blind
                 sess = dev_sessions.get(s.device, DeviceSessions())
+                if blind is not None and blind.then is not None and s.qclass not in ("bad", "uncertain-rejected"):
+                    past = blind.then.get(s.device, DeviceSessions())
+                    if _inside(s.ts, past.down) or _inside(s.ts, past.unknown):
+                        s.candidate = None       # not the visit's when it expired: its record stays without the sample
+                    else:
+                        sess = past
                 if not finite(s.member.value):
                     reason = "non-finite"
                     s.candidate = None
@@ -951,9 +998,15 @@ class Stage1:
             elif s.device in self.identity_entries and not self._coherent_sample(s):
                 reason = "incoherent-snapshot"
             else:
-                found = [v for v in vs if s.device in v.per_equipment
+                found = [v for v in vs if s.device in v.per_equipment and v.takes(s)
                          and v.per_equipment[s.device][0] <= s.ts < (v.per_equipment[s.device][1] if v.per_equipment[s.device][1] is not None else INF)]
+                past = [(v, v.then.get(s.device, DeviceSessions())) for v in found
+                        if v.then is not None and s.qclass not in ("bad", "uncertain-rejected")]     # quality comes first
+                out = [v for v, x in past if _inside(s.ts, x.down) or _inside(s.ts, x.unknown)]
+                found = [v for v in found if v not in out]     # an expired visit takes no sample that was not its own then
                 blind = found[0] if len(found) == 1 else None
+                if blind is not None and blind.then is not None:
+                    sess = blind.then.get(s.device, DeviceSessions())
                 if not finite(s.member.value):
                     reason = "non-finite"
                     blind = None
@@ -1015,6 +1068,16 @@ class Stage1:
         b = next((x[2] for x in seen[i:] if x[0] == start and x[3] == visit and x[4]), None)
         return a is None or b is None or (device in evidence and evidence[device].unbroken(a, b))
 
+    def _snapshot(self, s: Sample):
+        """(unit, visitId, present) of the sample's message when it is a valid snapshot, else None: kept on its delivery."""
+        if "snapshot" not in s.memo:
+            x = None
+            if self._valid_snapshot(s):
+                im, by = self._identity_members(s.device), {y.metric: y.value for y in s.message.members}
+                x = (by[im["unit"]], by[im["visit"]], by[im["present"]])
+            s.memo["snapshot"] = x
+        return s.memo["snapshot"]
+
     def _valid_snapshot(self, s: Sample) -> bool:
         if not self._coherent_sample(s):
             return False
@@ -1024,81 +1087,110 @@ class Stage1:
         return isinstance(u.value, str) and isinstance(v.value, str) and isinstance(p.value, bool) and \
             all(quality_class(x.uaStatusCode, self.uncertain) in ("good", "uncertain-accepted") for x in (u, v, p))
 
-    def plc_visits_of(self, station: str, ss: list, W, disps: list, evidence: dict) -> list[Visit]:
-        """P1-P2: per identified equipment of the station, the coherent snapshots ordered by sourceTs give each visitId's start (the
-        earliest present=true) and end (the earliest later present=false with the same id); an id change while present stays true
-        leaves the earlier visit open with missing-visit-close."""
-        snaps: dict[str, dict] = {}   # device -> {ts: (unit, visitId, present)}
-        for s in ss:
-            if not s.admitted or s.conflict or s.ts is None or s.device not in self.identity_entries:
-                continue
-            if s.device not in snaps:
-                snaps[s.device] = {}
-            if s.ts in snaps[s.device]:
-                continue
-            if not self._coherent_sample(s):
-                continue
-            im = self._identity_members(s.device)
-            by = {x.metric: x for x in s.message.members}
-            u, vi, pr = by[im["unit"]].value, by[im["visit"]].value, by[im["present"]].value
-            snaps[s.device][s.ts] = (u, vi, pr)
-        per: dict[str, dict] = {}        # visitId -> {device -> [start, end, flags]}
+    @staticmethod
+    def _lifecycles(said: dict, upto) -> tuple[dict, dict]:
+        """P2 per equipment from the snapshots delivered up to a cut (None: all): visitId -> {device -> {start, unit, last (its latest
+        true before the close), close, change, after}} and visitId -> its unit IDs. A sourceTs at which the equipment said two
+        different things counts for nothing."""
+        per: dict[str, dict] = {}
         units: dict[str, set] = {}
-        for dev, by_ts in snaps.items():
-            current = None
-            ended: set = set()
+        for dev, by_ts in said.items():
+            current = None               # the visit this equipment has open
             for t in sorted(by_ts):
-                u, vi, pr = by_ts[t]
-                if pr is True:
-                    units.setdefault(vi, set()).add(u)
-                    if vi in ended:
-                        per[vi][dev]["inconsistent"] = True
-                        continue
-                    if current is not None and current != vi:
-                        e = per[current][dev]
-                        if e["end"] is None:
-                            e["change"] = t
-                    if vi not in per or dev not in per[vi]:
-                        per.setdefault(vi, {})[dev] = {"start": t, "end": None, "change": None, "inconsistent": False}
+                x = [y for y, c in by_ts[t].items() if upto is None or c <= upto]
+                if len(x) != 1:
+                    continue
+                u, vi, pr = x[0]
+                units.setdefault(vi, set()).add(u)
+                if current is not None and (vi != current if pr else vi == current):
+                    per[current][dev].update(close=t, change=pr)
+                    current = None
+                if not pr:
+                    continue
+                e = per.setdefault(vi, {}).get(dev)
+                if e is None:
+                    per[vi][dev] = {"start": t, "unit": u, "last": t, "close": None, "change": False, "after": False}
                     current = vi
-                elif pr is False:
-                    if vi in per and dev in per[vi] and per[vi][dev]["end"] is None and per[vi][dev]["change"] is None:
-                        per[vi][dev]["end"] = t
-                        ended.add(vi)
-                    if current == vi:
-                        current = None
-        seen: dict[str, dict] = {}   # device -> message identity -> (sourceTs, message identity, number, visit, present) of its valid snapshot
+                elif e["close"] is None:
+                    e["last"] = t
+                else:
+                    e["after"] = True
+        return per, units
+
+    def plc_visits_of(self, station: str, ss: list, W, disps: list, evidence: dict) -> list[Visit]:
+        """P1-P2: per identified equipment of the station, the valid snapshots ordered by sourceTs give each visitId's start (the
+        earliest present=true) and its close (the earliest later present=false with the same id, or present=true with another id, which
+        is missing-visit-close). The boundary is inconsistent when the equipment start at different times, when those that closed did
+        so at different times, when one is still present at or after another's close, or when a true follows the close. An equipment
+        that has only not reported a close yet claims no boundary. A visit past its onlineExpiresAt stays as it was then (spec 536)."""
+        said: dict[str, dict] = {}   # device -> {ts: {(unit, visitId, present): the first cut that delivered it}}
         for s in ss:
-            if s.device in snaps and s.admitted and s.ts is not None and self._valid_snapshot(s):
+            if s.admitted and s.ts is not None and s.device in self.identity_entries:
+                x = self._snapshot(s)
+                if x is not None:
+                    d = said.setdefault(s.device, {}).setdefault(s.ts, {})
+                    d[x] = min(s.cut, d.get(x, s.cut))
+        per, units = self._lifecycles(said, None)
+        last = {vi: None for vi in per}          # visitId -> the last cut its lifecycle reads, None while it is online
+        fixed: dict[str, tuple] = {}
+        first_expiry = min((e["start"] for devs in per.values() for e in devs.values()), default=0) + self.H + self.L
+        if per and W is not None and W >= first_expiry:
+            admissions = {}
+            for s in ss:
+                if s.device in said and s.admitted and s.admission is not None:
+                    admissions[s.cut] = s.admission
+            cuts = sorted({c for by_ts in said.values() for x in by_ts.values() for c in x.values()})
+            for i, c in enumerate(cuts):
+                until = admissions.get(cuts[i + 1]) if i + 1 < len(cuts) else W   # the station's W1 before the next snapshot arrives
+                if until is None or until < first_expiry:
+                    continue
+                then, then_units = self._lifecycles(said, c)
+                for vi, devs in then.items():
+                    if vi in fixed:
+                        continue
+                    ended = all(e["close"] is not None and not e["change"] for e in devs.values())
+                    expiry = (max(e["close"] for e in devs.values()) if ended else min(e["start"] for e in devs.values())) + self.H + self.L
+                    if until >= expiry:
+                        fixed[vi] = (expiry, c)
+                        per[vi], units[vi], last[vi] = devs, then_units[vi], c
+        contradicted = {(dev, ts) for dev, by_ts in said.items() for ts, x in by_ts.items() if len(x) > 1}
+        seen: dict[str, dict] = {}   # device -> message identity -> (sourceTs, message identity, number, visit, present, cut) of its valid snapshot
+        for s in ss:
+            if s.admitted and s.ts is not None and s.device in said and (s.device, s.ts) not in contradicted and self._snapshot(s) is not None:
                 k = s.memo.get("message")
                 if k is None:
                     k = s.memo["message"] = key_text(inputs.message_id(s.message))
-                im, by = self._identity_members(s.device), {x.metric: x.value for x in s.message.members}
-                seen.setdefault(s.device, {}).setdefault(k, (s.ts, k, s.message.number, by[im["visit"]], by[im["present"]]))
+                _, vi, pr = self._snapshot(s)
+                seen.setdefault(s.device, {}).setdefault(k, (s.ts, k, s.message.number, vi, pr, s.cut))
         ordered = {dev: sorted(x.values(), key=lambda y: y[:2]) for dev, x in seen.items()}
         out = []
         for vi, devs in per.items():
             starts = {e["start"] for e in devs.values()}
-            ends = {e["end"] for e in devs.values()}
+            closes = {e["close"] for e in devs.values() if e["close"] is not None}
             enter = min(starts)
             first_dev = min(devs, key=lambda d: (devs[d]["start"], d))
-            unit = snaps[first_dev][devs[first_dev]["start"]][0]
+            unit = devs[first_dev]["unit"]
             v = Visit({"mode": "plc-stamped", "namespace": self.namespace, "station": station, "visitId": vi}, station, unit, None, enter)
-            if len(starts) > 1 or len(ends) > 1 or any(e["inconsistent"] for e in devs.values()):
+            still = any(e["close"] is None and closes and e["last"] >= min(closes) for e in devs.values())
+            if len(starts) > 1 or len(closes) > 1 or still or any(e["after"] for e in devs.values()):
                 v.reasons.add("inconsistent-visit-boundary")
-            changes = [e["change"] for e in devs.values() if e["change"] is not None]
+            changes = [e["close"] for e in devs.values() if e["change"]]
             if changes:
                 v.reasons.add("missing-visit-close")
                 v.attribution_end = min(changes)
-            elif len(ends) == 1 and None not in ends:
-                v.leave = ends.pop()
+            elif all(e["close"] is not None for e in devs.values()):
+                v.leave = max(closes)    # every equipment has ended; ends that differ keep the visit insufficient (above)
             if len(units.get(vi, set())) > 1:
                 v.retraction = {"reason": "input-conflict", "errorReason": None}
                 v.valid_arrival = False
             for dev, e in devs.items():
-                v.per_equipment[dev] = (e["start"], e["end"] if e["end"] is not None else e["change"])
-                if not self._witnessed(dev, e["start"], vi, ordered.get(dev, []), evidence):
+                v.per_equipment[dev] = (e["start"], e["close"])
+                known = ordered.get(dev, [])
+                if last[vi] is not None:
+                    known = [x for x in known if x[5] <= last[vi]]
+                if not self._witnessed(dev, e["start"], vi, known, evidence):
                     v.reasons.add("unwitnessed-visit-start")
+            v.fixed = fixed.get(vi)
             out.append(v)
         conflicted = {vi for vi, us in units.items() if len(us) > 1}
         if conflicted:
@@ -1301,7 +1393,8 @@ class Stage1:
     def work_record_body(self, v: Visit, ss: list, dev_sessions: dict, W) -> dict:
         c = self.coverage(v, ss, dev_sessions, W)
         reasons = set(v.reasons) | c["reasons"]
-        if v.leave is None and W is not None and W >= v.enter + self.H:
+        # an id change also closes a plc-stamped visit: it is missing-visit-close, not missing-departure (spec 532)
+        if v.leave is None and "missing-visit-close" not in reasons and W is not None and W >= v.enter + self.H:
             reasons.add("missing-departure")
         settled = v.leave is not None and W is not None and W >= v.leave + self.L
         if v.retraction is not None:

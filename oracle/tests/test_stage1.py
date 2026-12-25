@@ -849,3 +849,130 @@ def test_an_absent_value_counts_as_null():
     r = d.input(MESSAGES, d.message(NR1, T, [m, member("Running", True, 0, T)]))
     d.cut()
     assert _member_refs(d, r)["member:Torque"].refs == _refused("read-timeout", True)
+
+
+# --- inputs on which the oracle once differed from the core ----------------------------------------------------------------------
+
+BOUNDARY = "inconsistent-visit-boundary"
+
+
+def test_a_presence_of_bad_quality_ends_no_visit():
+    d = PlcDriver()
+    d.plc_scan(T - 1000, U1, "V0", False, running=False)
+    d.plc_scans(T, T + 60_000, U1, "V1")
+    d.plc_scan(T + 60_000, U1, "V1", False, running=False, devices=(S1,))
+    d.input(MESSAGES, d.message(NR1, T + 60_000, [member("Torque", 0.0, 0, T + 60_000), member("Running", False, 0, T + 60_000),
+                                                  member("UnitId", U1, 0, T + 60_000),
+                                                  member("VisitId", "V1", 0, T + 60_000), member("VisitPresent", False, BAD, T + 60_000)]))
+    d.plc_scan(T + 61_000, U1, "V1", False, running=False)
+    d.cut(T + 61_000 + L)
+    w = d.plc_work("V1")
+    assert w["status"] == "insufficient" and BOUNDARY in w["insufficiencyReasons"]
+
+
+def test_an_equipment_that_has_not_reported_its_close_claims_no_boundary():
+    d = PlcDriver()
+    d.plc_scan(T, U1, "V1", True)
+    d.plc_scan(T + 2000, U1, "V1", False, devices=(NR1,))
+    d.cut()
+    assert BOUNDARY not in d.plc_work("V1")["insufficiencyReasons"]
+
+
+def test_an_equipment_still_present_after_the_close_of_another_is_inconsistent():
+    d = PlcDriver()
+    d.plc_scan(T, U1, "V1", True)
+    d.plc_scan(T + 2000, U1, "V1", False, devices=(NR1,))
+    d.plc_scan(T + 2000, U1, "V1", True, devices=(S1,))
+    d.cut()
+    assert BOUNDARY in d.plc_work("V1")["insufficiencyReasons"]
+
+
+def test_id_changes_at_different_times_are_inconsistent():
+    d = PlcDriver()
+    d.plc_scans(T, T + 10_000, U1, "V1")
+    d.plc_scan(T + 10_000, U2, "V2", True, devices=(S1,))
+    d.plc_scan(T + 11_000, U2, "V2", True)
+    d.cut()
+    assert {BOUNDARY, "missing-visit-close"} <= set(d.plc_work("V1")["insufficiencyReasons"])
+
+
+def test_one_message_identity_with_two_values_attributes_neither():
+    d = Driver()
+    d.input(OCCUPANCY, arrival("a1", T, U1))
+    first = d.message(NR2, T + 1000, [member("Torque", 20.5, 0, T + 1000)])
+    other = json.loads(json.dumps(first))
+    other["members"][0]["value"] = 99.5
+    d.input(MESSAGES, first)
+    second = d.input(MESSAGES, other)
+    d.cut()
+    row = d.sample(second, "Torque")
+    assert (row["state"], row["reason"], row["attributedTo"]) == ("quarantined", "measurement-conflict", None)
+
+
+def test_a_visit_closed_by_an_id_change_never_misses_its_departure():
+    d = PlcDriver()
+    d.plc_scans(T, T + 10_000, U1, "V1")
+    d.plc_scan(T + 10_000, U2, "V2", True)
+    d.cut(T + H)
+    reasons = d.plc_work("V1")["insufficiencyReasons"]
+    assert "missing-visit-close" in reasons and "missing-departure" not in reasons
+
+
+def test_equipment_that_end_at_different_times_leave_at_the_latest():
+    d = PlcDriver()
+    d.plc_scans(T, T + 10_000, U1, "V1")
+    d.plc_scan(T + 10_000, U1, "V1", False, devices=(S1,))
+    d.plc_scan(T + 11_000, U1, "V1", False)
+    d.cut(T + H)
+    w = d.plc_work("V1")
+    assert w["interval"]["leave"] == T + 11_000 and BOUNDARY in w["insufficiencyReasons"]
+    assert "missing-departure" not in w["insufficiencyReasons"]
+
+
+@pytest.mark.parametrize("absent_first", [True, False])
+def test_snapshots_that_contradict_each_other_do_not_count(absent_first):
+    d = PlcDriver()
+    d.plc_scan(T - 1000, U1, "V0", False, running=False)
+    d.plc_scans(T, T + 60_000, U1, "V1")
+    d.plc_scan(T + 60_500, U1, "V1", True)
+    for present in (not absent_first, absent_first):
+        d.plc_scan(T + 60_700, U1, "V1", present, devices=(NR1,))
+    d.plc_scan(T + 61_000, U1, "V1", False, running=False)
+    d.cut(T + 61_000 + L)
+    w = d.plc_work("V1")
+    assert w["interval"]["leave"] == T + 61_000 and BOUNDARY not in w["insufficiencyReasons"]
+
+
+def test_an_expired_plc_visit_stays_as_it_was():
+    d = PlcDriver()
+    d.plc_scan(T - 1000, U1, "V0", False, running=False)
+    d.plc_scans(T, T + 10_000, U1, "V1")
+    d.cut(T + H + L)
+    before = d.plc_work("V1")
+    assert "missing-departure" in before["insufficiencyReasons"]
+    late = d.plc_scan(T + H + L + 1000, U2, "V2", True)[0]
+    d.cut(T + H + L + 5000)
+    assert d.plc_work("V1") == before
+    assert d.sample(late, "Running")["attributedTo"]["visitId"] == "V2"
+
+
+def test_a_plc_visit_changes_until_it_expires():
+    d = PlcDriver()
+    d.plc_scan(T - 1000, U1, "V0", False, running=False)
+    d.plc_scans(T, T + 10_000, U1, "V1")
+    d.cut(T + H + L - 1)
+    d.plc_scan(T + H + L, U2, "V2", True)
+    d.cut(T + H + L + 5000)
+    assert "missing-visit-close" in d.plc_work("V1")["insufficiencyReasons"]
+
+
+def test_evidence_that_comes_after_expiry_does_not_reach_an_expired_visit():
+    d = PlcDriver()
+    d.plc_scan(T - 1000, U1, "V0", False, running=False)
+    d.plc_scans(T, T + 10_000, U1, "V1")
+    d.plc_scan(T + 10_000, U1, "V1", False, running=False)
+    d.cut(T + 10_000 + H + L)
+    before = d.plc_work("V1")
+    d.input(SESSIONS, session(S1, "seq-gap", 40, {"from": T + 2000, "to": T + 3000, "missing": 1}))
+    d.cut(T + 10_000 + H + L + 5000)
+    assert d.plc_work("V1") == before

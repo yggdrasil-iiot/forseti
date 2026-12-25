@@ -18,7 +18,8 @@ import yggdrasil.forseti.core.rules.RuleSet;
  *  <li>P2: {@link #derive} rebuilds every lifecycle per {@code (namespace, station, visitId)} from the stored snapshots, so arrival
  *      order does not matter: per equipment the earliest valid true starts, the earliest later valid false with the same ID ends, a
  *      later valid true with another ID closes it as {@code missing-visit-close}; equipment of one visit must agree on enter and
- *      leave and a true after the close is {@code inconsistent-visit-boundary}; two unit IDs for one visit ID is an input conflict;</li>
+ *      leave and a true after the close is {@code inconsistent-visit-boundary}; two unit IDs for one visit ID is an input conflict;
+ *      valid snapshots of one equipment and sourceTs that contradict each other in unit ID, visit ID or presence all do not count;</li>
  *  <li>P4: a start counts only when the equipment was seen just before it: its latest valid snapshot before the start is at most
  *      {@code (maxMissingPeriods + 1) * expectedPeriodMs} older and, when both carry a sample number, no number between them is
  *      missing; else the visit is {@code unwitnessed-visit-start}, because it may have started unseen;</li>
