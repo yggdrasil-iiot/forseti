@@ -15,6 +15,7 @@ import yggdrasil.forseti.cli.generation.GenerationCli;
 import yggdrasil.forseti.cli.harness.Lineage;
 import yggdrasil.forseti.cli.harness.ReferenceEngine;
 import yggdrasil.forseti.cli.live.CaptureLock;
+import yggdrasil.forseti.cli.live.MesRecords;
 import yggdrasil.forseti.cli.recording.Recording;
 import yggdrasil.forseti.cli.recording.ReplayRecording;
 import yggdrasil.forseti.cli.recording.ScenarioBuilder;
@@ -114,6 +115,7 @@ public final class Main {
             switch (args[0] + " " + args[1]) {
                 case "recordings build": return build(flags, out, false);
                 case "recordings synth": return build(flags, out, true);
+                case "recordings assemble": return assemble(flags, out);
                 case "recordings verify": return verify(flags, out, err);
                 default: return usage(err);
             }
@@ -140,6 +142,7 @@ public final class Main {
     private static int usage(PrintStream err) {
         err.println("usage: forseti recordings build --scenario <file> --out <dir> [--registry <dir>] [--lock]");
         err.println("       forseti recordings synth --scenario <synthetic scenario file> --out <dir> --registry <dir> [--lock]");
+        err.println("       forseti recordings assemble --physical <physical scenario file> --records <dir> --registry <dir> --out <dir>");
         err.println("       forseti recordings verify --scenario <file> --out <dir> [--registry <dir>]");
         err.println("       forseti recordings replay --recording <dir> --out-of-orderness-ms <n> --out <dir> [--lock <file>]");
         err.println("       forseti recordings verify-capture <recording> --lock <capture lock> --registry <dir> [--write-lock]");
@@ -325,6 +328,18 @@ public final class Main {
         ScenarioBuilder.Built b = ScenarioBuilder.build(scenario, f.get("registry").map(Path::of).orElse(null), dir);
         if (f.has("lock")) Json.write(ScenarioBuilder.lockOf(scenario).toAbsolutePath(), b.lock());
         out.println(summary(b));
+        return 0;
+    }
+
+    /** {@code recordings assemble}: a physical scenario with the records another system delivered ({@link MesRecords}). */
+    private static int assemble(Args f, PrintStream out) {
+        f.only(Set.of("physical", "records", "out", "registry"));
+        Path physical = Path.of(f.required("physical")), registry = Path.of(f.required("registry")), dir = Path.of(f.required("out"));
+        Path records = Path.of(f.required("records"));
+        Path from = records.toAbsolutePath().normalize(), to = dir.toAbsolutePath().normalize();
+        if (from.startsWith(to) || to.startsWith(from)) throw new IllegalArgumentException("--out and --records must not contain each other");
+        String stream = Json.text(Json.read(physical).path("rule"), "stream");
+        out.println(summary(ScenarioBuilder.assemble(physical, MesRecords.read(records, registry, stream), registry, dir)));
         return 0;
     }
 
