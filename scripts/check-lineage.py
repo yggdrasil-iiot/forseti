@@ -18,7 +18,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "lineage-facets-1.1.0.schema.json"
-CONTRACT = SCHEMA.with_name("forseti-journals-1.2.0.odcs.json")
+CONTRACT = SCHEMA.with_name("forseti-journals-1.3.0.odcs.json")
 
 
 def sha(path):

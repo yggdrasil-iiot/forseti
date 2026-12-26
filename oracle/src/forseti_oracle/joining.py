@@ -172,11 +172,19 @@ class _Record:
 
     @property
     def happened(self):
-        """The event ``Time``: of a rejected one as reported, None when missing or outside the integers a row can carry."""
+        """The event ``Time``: of a rejected one as reported, None when missing or outside the integers a row can carry. A
+        record that is not understood has none: nothing is read of it but its number (E31)."""
         if self.kind == RESULT:
             return self.time
+        if not self.understood:
+            return None
         t = self.get("Intake/EventTime")
         return int(t) if t is not None and 0 <= int(t) < 2**53 else None
+
+    @property
+    def last(self):
+        """The later of the record's own time and the event time that ties it to visits: whether it is late and how long it stays go by it."""
+        return self.time if self.happened is None else max(self.time, self.happened)
 
     @property
     def sequence(self):
@@ -294,20 +302,29 @@ def _intake(records: list, visits: list, tol_e: int, tol_l: int) -> dict:
             "visits": sorted(touched, key=canon.canonical_bytes)}
 
 
-def _coverage(numbers: dict, live: list) -> dict:
-    """The numbers of one device. ``numbers``: (stream, seq) -> its records. A hole in ``sample_seq`` is a record that did not arrive; a
-    hole in ``SequenceNumber`` between two results in event-time order is only a hint (E29)."""
+def _verdicts(numbers: dict) -> dict:
+    """(stream, seq) -> what its records show of the number: ``conflict``, ``unread`` or ``read``."""
+    return {n: "conflict" if len({r.content for r in rs}) > 1 else "read" if rs[0].understood else "unread" for n, rs in numbers.items()}
+
+
+def _coverage(numbers: dict, live: list, past: dict, late: set, sequences: set) -> dict:
+    """The numbers of one device. ``numbers``: (stream, seq) -> its records; ``past``: the verdict of each number whose records are no
+    longer kept; ``late``: the numbers of the records that came too late; ``sequences``: the SequenceNumbers seen in either. A hole in
+    ``sample_seq`` is a record that did not arrive; a hole in ``SequenceNumber`` between two kept results in event-time order is only a
+    hint (E29)."""
+    of = {**past, **_verdicts(numbers)}
     streams = []
-    for stream in sorted({s for s, _ in numbers}):
-        seqs = [q for s, q in numbers if s == stream]
-        clash = [q for q in seqs if len({r.content for r in numbers[(stream, q)]}) > 1]
-        unread = [q for q in seqs if q not in clash and not numbers[(stream, q)][0].understood]
-        streams.append({"sampleStream": stream, "highest": max(seqs), "missing": _pairs(_without([[0, max(seqs)]], seqs)), "conflicts": _pairs(_ranges(clash)),
-                        "notUnderstood": _pairs(_ranges(unread))})
+    for stream in sorted({s for s, _ in [*of, *late]}):
+        def those(*verdicts):
+            return [q for (s, q), v in of.items() if s == stream and v in verdicts]
+        after = [q for s, q in late if s == stream]
+        seqs = those("read", "unread", "conflict") + after
+        streams.append({"sampleStream": stream, "highest": max(seqs), "missing": _pairs(_without([[0, max(seqs)]], seqs)), "conflicts": _pairs(_ranges(those("conflict"))),
+                        "notUnderstood": _pairs(_ranges(those("unread"))), "late": _pairs(_ranges(after))})
     counted = [r for r in live if r.sequence is not None]
     points = sorted({(r.happened, r.sequence) for r in counted if r.happened is not None})
     jumps = [[a + 1, b - 1] for (_, a), (_, b) in zip(points, points[1:]) if b > a + 1]
-    gaps = _without(jumps, [r.sequence for r in counted])
+    gaps = _without(jumps, [r.sequence for r in counted] + [s for s in sequences if s is not None])
     return {"streams": streams, "sequenceGaps": [{"from": str(lo), "to": str(hi)} for lo, hi in gaps]}
 
 
@@ -319,9 +336,13 @@ def rows(records: list, visits: list, tol_e: int, tol_l: int) -> dict:
     """key JSON -> body for the records of one station's joining devices: ``records`` is (value, understood) of each delivered record
     that is neither malformed nor of another definition; ``visits`` the station's visits. A record whose number carries two contents
     proves nothing (W23): its rows stay and lose it. Nothing here depends on the order of arrival."""
-    numbers: dict[tuple, dict] = {}   # source -> number -> records
-    for value, understood in records:
-        r = _Record(value, understood)
+    return _rows([_Record(value, understood) for value, understood in records], visits, tol_e, tol_l)
+
+
+def _rows(records: list, visits: list, tol_e: int, tol_l: int, past={}, late={}, sequences={}) -> dict:
+    """``rows`` of the kept records; ``past``, ``late`` and ``sequences``: per source, what ``_coverage`` reads of the others."""
+    numbers: dict[tuple, dict] = {source: {} for source in [*past, *late]}   # source -> number -> records
+    for r in records:
         numbers.setdefault(r.source, {}).setdefault(r.number, []).append(r)
     out = {}
     for source, of in numbers.items():
@@ -345,8 +366,104 @@ def rows(records: list, visits: list, tol_e: int, tol_l: int) -> dict:
             out[_key({"kind": "result", **base, "resultId": rid})] = _result(rs, visits, tol_e, tol_l)
         for (stream, seq), rs in intake.items():
             out[_key({"kind": "intake", **base, "sampleStream": stream, "sampleSeq": seq})] = _intake(rs, visits, tol_e, tol_l)
-        out[_key({"kind": "coverage", **base})] = _coverage(of, live)
+        out[_key({"kind": "coverage", **base})] = _coverage(of, live, past.get(source, {}), late.get(source, set()), sequences.get(source, set()))
     return out
+
+
+def _names(r: _Record) -> set:
+    """What ties a record to others: its number and, for a result, its ResultId."""
+    out = {(r.source, "number", r.number)}
+    if r.kind == RESULT and r.result_id is not None:
+        out.add((r.source, "result", r.result_id))
+    return out
+
+
+def _late_row(r: _Record) -> tuple | None:
+    """(key, body) of the row that reports a late record; None for one that has nothing but its number to report."""
+    if not r.understood or r.kind == INTAKE and r.get(ENTRY) == "idle":
+        return None
+    body = {**_intake([r], [], 0, 0), "conclusion": "late"}
+    if r.kind == RESULT and r.result_id is not None:
+        body["entry"] = "result"
+    return _key({"kind": "intake", **dict(zip(("group", "edge", "device"), r.source)), "sampleStream": r.number[0], "sampleSeq": r.number[1]}), body
+
+
+def _together(records: list, some: list) -> list:
+    """The records that share a name with one of ``some``, directly or through others."""
+    by_name: dict = {}
+    for r in records:
+        for n in _names(r):
+            by_name.setdefault(n, []).append(r)
+    todo, reached = [n for r in some for n in _names(r)], set()
+    out = {}
+    while todo:
+        n = todo.pop()
+        if n in reached:
+            continue
+        reached.add(n)
+        for r in by_name.get(n, []):
+            if id(r) not in out:
+                out[id(r)] = r
+                todo.extend(_names(r))
+    return list(out.values())
+
+
+def rows_through(records: list, moments: list, at, visits: list, tol_e: int, tol_l: int, reach: int) -> dict:
+    """``rows`` when records are kept only for the correction horizon. ``records``: (moment, value, understood) in the order they are read;
+    ``moments``: (moment, admissionW) of every progress that brought something, and last (None, W1) for now; ``at(moment, W1)``: the
+    station's visits as that moment found them (None: as they are now), and the windows [from, to] of those still online; ``visits``: the
+    visits now; ``reach``: how long after its last time a record can still meet a visit that changes.
+
+    A record is done when ``last + reach`` is past and no online visit's window holds its event time. Records that share a number or a
+    result go together, once all of them are done: their rows stay as that moment had them, and their numbers are remembered. A record that
+    comes after ``last + reach``, or whose number or result has gone, changes no such row and is reported as late. A copy of a kept record
+    is no other record, whenever it comes."""
+    kept: dict[tuple, _Record] = {}
+    gone_names: set = set()
+    past: dict[tuple, dict] = {}
+    late: dict[tuple, set] = {}
+    sequences: dict[tuple, set] = {}     # source -> the SequenceNumbers seen in records no longer kept or late
+    frozen: dict[str, dict] = {}
+    reports: dict[str, dict] = {}
+    by_moment: dict = {}
+    for moment, value, understood in records:
+        by_moment.setdefault(moment, []).append(_Record(value, understood))
+    for moment, w in moments:
+        if w is not None and any(r.last + reach <= w for r in kept.values()):
+            seen, windows = at(moment, w)
+            waiting = [r for r in kept.values()
+                       if r.last + reach > w or r.happened is not None and any(lo <= r.happened <= hi for lo, hi in windows)]
+            staying = {id(r) for r in _together(list(kept.values()), waiting)}
+            leaving = {k: r for k, r in kept.items() if id(r) not in staying}
+            if leaving:
+                frozen.update({k: b for k, b in _rows(list(leaving.values()), seen, tol_e, tol_l).items() if json.loads(k)["kind"] != "coverage"})
+                numbers: dict[tuple, dict] = {}
+                for k, r in leaving.items():
+                    numbers.setdefault(r.source, {}).setdefault(r.number, []).append(r)
+                    gone_names |= _names(r)
+                    del kept[k]
+                for source, of in numbers.items():
+                    verdicts = _verdicts(of)
+                    past.setdefault(source, {}).update(verdicts)
+                    sequences.setdefault(source, set()).update(of[n][0].sequence for n, v in verdicts.items() if v == "read")
+        new = []
+        for r in by_moment.get(moment, []):
+            k = (r.source, r.number, r.content)
+            if k in kept:
+                continue
+            if w is not None and r.last + reach <= w or _names(r) & gone_names:
+                late.setdefault(r.source, set()).add(r.number)
+                if r.understood:
+                    sequences.setdefault(r.source, set()).add(r.sequence)
+                new.append(r)
+            else:
+                kept[k] = r
+        have = _rows(list(kept.values()), [], tol_e, tol_l).keys() | frozen.keys() if new else ()
+        for r in new:
+            row = _late_row(r)
+            if row is not None and row[0] not in have:
+                reports.setdefault(*row)
+    return {**reports, **frozen, **_rows(list(kept.values()), visits, tol_e, tol_l, past, late, sequences)}
 
 
 def _key(key: dict) -> str:

@@ -232,12 +232,168 @@ class JoiningResultsTest {
         assertEquals("one-result unattributed vehicle-mismatch -", verdict(table(d).get("result:R-1")));
     }
 
-    @Test void anExpiredVisitStillTakesALateResult() {
+    @Test void anExpiredVisitStillTakesAResultWithinTheHorizon() {
         Driver d = shown();
-        d.cut(END + 30L * 24 * 3600 * 1000);
+        d.cut(END + H + L);
         assertEquals(1, d.state.expired.size());
         d.input(InputParser.MESSAGES, result(0, T + 5000));
         d.cut(d.w1);
         assertEquals("one-result attributed null A", verdict(table(d).get("result:R-1")));
+    }
+
+    static final long H = 86_400_000, L = 720_000;
+    /** When a record of {@code t} can no longer meet a visit that changes: {@code tolE + H + L} later. */
+    static long done(long t) { return t + 45_000 + H + L; }
+    private static String ranges(Driver d, String field) {
+        StringBuilder b = new StringBuilder();
+        table(d).get("coverage:").get("streams").get(0).get(field).forEach(g -> b.append(g.get("from").asText()).append('-').append(g.get("to").asText()).append(' '));
+        return b.toString().trim();
+    }
+
+    @Test void aRecordIsKeptUntilItsHorizonAndItsRowsStayAfterIt() {
+        Driver d = shown(result(0, T + 5000), result(2, T + 6000, "ResultId", "R-2"));
+        Map<String, JsonNode> before = table(d);
+        d.cut(done(T + 6000) - 1);
+        assertEquals(1, d.state.joined.size(), "the first is done, the second a millisecond short");
+        d.cut(done(T + 6000));
+        assertTrue(d.state.joined.isEmpty());
+        assertEquals(before, table(d));
+        assertEquals("1-1", ranges(d, "missing"), "a number that was dropped is not missing");
+        assertTrue(Stage1SegmentsTest.kinds(d.state).contains(Stage1State.JOINED_NUMBERS));
+    }
+
+    @Test void aRecordOfAVisitStillOnlineIsKept() {
+        Driver d = driver();
+        d.input(InputParser.OCCUPANCY, arrival("A", T, U1, S1));
+        d.input(InputParser.OCCUPANCY, departure("Ad", T + H, U1, S1, "A"));
+        d.input(InputParser.MESSAGES, result(0, T + 5000));
+        d.cut(T + H + H + L - 1);
+        assertEquals(1, d.state.joined.size());
+        d.cut(T + H + H + L);
+        assertTrue(d.state.joined.isEmpty());
+        assertEquals("one-result attributed null A", verdict(table(d).get("result:R-1")));
+    }
+
+    @Test void theRecordsOfOneResultLeaveTogether() {
+        Driver d = shown(result(0, T + 5000, "IsPartial", true, "Torque", 10.0), result(1, T + 5000 + H));
+        d.cut(done(T + 5000));
+        assertEquals(2, d.state.joined.size(), "the final one can still be corrected, so the row keeps both");
+        d.cut(done(T + 5000 + H));
+        assertTrue(d.state.joined.isEmpty());
+        assertEquals("final-used", table(d).get("result:R-1").get("conclusion").asText());
+    }
+
+    @Test void aLateRecordChangesNoRowAndIsReported() {
+        Driver d = shown(result(0, T + 5000), result(3, T + 5000, "ResultId", "R-3"));
+        d.cut(done(T + 10_000));
+        JsonNode kept = table(d).get("result:R-1");
+        d.input(InputParser.MESSAGES, result(1, d.w1, "Torque", 130.0));                          // the result again with another content, on time
+        d.input(InputParser.MESSAGES, result(0, d.w1, "ResultId", "R-9"));                        // its number again
+        d.input(InputParser.MESSAGES, result(2, T + 5000, "ResultId", "R-2"));                    // a new result, too late
+        d.input(InputParser.MESSAGES, intake(4, "idle"));
+        d.input(InputParser.MESSAGES, result(5, d.w1, "ResultId", "R-5"));                        // a new result, on time
+        d.cut(d.w1);
+        Map<String, JsonNode> t = table(d);
+        assertEquals(kept, t.get("result:R-1"));
+        assertFalse(t.containsKey("result:R-2") || t.containsKey("result:R-9") || t.containsKey("intake:4"));
+        assertTrue(t.containsKey("result:R-5"));
+        for (String k : List.of("intake:0", "intake:1", "intake:2")) assertEquals("late result", t.get(k).get("conclusion").asText() + " " + t.get(k).get("entry").asText(), k);
+        assertEquals("R-2 " + (T + 5000) + " 0", t.get("intake:2").get("resultId").asText() + " " + t.get("intake:2").get("eventTime").asLong() + " " + t.get("intake:2").get("visits").size());
+        assertEquals("0-2 4-4", ranges(d, "late"));
+        assertEquals("", ranges(d, "missing"));
+        assertEquals(1, d.state.joined.size());
+        long n = revisions(d);
+        d.input(InputParser.MESSAGES, result(2, T + 5000, "ResultId", "R-2"));
+        d.cut(d.w1);
+        assertEquals(n, revisions(d), "a late record that comes again is reported once");
+    }
+
+    @Test void theNumberOfAResultThatLeftIsNoHole() {
+        Driver d = shown(result(0, T, "IsPartial", true, "SequenceNumber", "10"), result(1, T + 2000, "ResultId", "R-2", "SequenceNumber", "11"), result(2, T + 5000, "SequenceNumber", "13"));
+        d.cut(done(T + 2000));
+        assertEquals(2, d.state.joined.size(), "the first one waits for its final one");
+        assertEquals("[{\"from\":\"12\",\"to\":\"12\"}]", table(d).get("coverage:").get("sequenceGaps").toString());
+        d.input(InputParser.MESSAGES, result(3, T, "ResultId", "R-3", "SequenceNumber", "12"));
+        d.cut(d.w1);
+        assertEquals("[]", table(d).get("coverage:").get("sequenceGaps").toString(), "a late one was seen too");
+    }
+
+    @Test void aRejectedResultWaitsForTheVisitsOfItsEventTime() {
+        long at = T + 3_600_000;   // the tool's clock; the record's own time is Muninn's, T + 9999
+        for (long event : new long[] {at, at + 305_000, at + 305_001}) {   // inside, on the end of the window, past it
+            Driver d = driver();
+            ObjectNode a = arrival("A", at, U1, S1);
+            d.input(InputParser.OCCUPANCY, a);
+            d.input(InputParser.OCCUPANCY, departure("Ad", at + 260_000, U1, S1, "A"));
+            d.input(InputParser.MESSAGES, intake(0, "rejected", "EventTime", event));
+            d.cut(done(T + 9999));
+            assertEquals(1, d.state.joined.size());
+            assertEquals(event > at + 305_000 ? 0 : 1, table(d).get("intake:0").get("visits").size());
+            d.input(InputParser.OCCUPANCY, declared(a, DID_NOT_OCCUR, at + 6000));
+            d.cut(d.w1);
+            assertEquals(0, table(d).get("intake:0").get("visits").size(), "the visit was cancelled in time");
+            d.cut(done(event) - 1);
+            assertEquals(1, d.state.joined.size());
+            d.cut(Math.max(done(event), at + 260_000 + H + L));   // a cancelled visit is online until it expires
+            assertTrue(d.state.joined.isEmpty());
+        }
+    }
+
+    @Test void aCopyOfAKeptRecordIsNoLateRecordAndAReusedResultIdIsOne() {
+        Driver d = driver();
+        d.input(InputParser.OCCUPANCY, arrival("A", T, U1, S1));
+        d.input(InputParser.OCCUPANCY, departure("Ad", T + H, U1, S1, "A"));
+        d.input(InputParser.MESSAGES, result(0, T + 5000));
+        d.cut(done(T + 5000));
+        Map<String, JsonNode> before = table(d);
+        d.input(InputParser.MESSAGES, result(0, T + 5000));
+        d.cut(d.w1);
+        assertEquals(before, table(d));
+        d.cut(T + 2 * H + L);
+        d.input(InputParser.MESSAGES, result(7, d.w1, "VehicleId", U2));
+        d.cut(d.w1);
+        assertEquals(before.get("result:R-1"), table(d).get("result:R-1"));
+        assertEquals("late", table(d).get("intake:7").get("conclusion").asText());
+    }
+
+    @Test void aLateReportGivesWayToARecordOfItsNumberThatIsInTime() {
+        Driver d = driver();
+        d.cut(done(T + 5000) - 1);
+        d.input(InputParser.MESSAGES, result(8, T + 5000));
+        d.input(InputParser.MESSAGES, result(9, T + 4999, "ResultId", "R-2"));
+        d.cut(done(T + 5000));
+        assertEquals("late", table(d).get("intake:9").get("conclusion").asText(), "a millisecond too late");
+        assertTrue(table(d).containsKey("result:R-1"));
+        d.input(InputParser.MESSAGES, result(9, d.w1, "ResultId", "NA"));
+        d.cut(d.w1);
+        assertEquals("reported", table(d).get("intake:9").get("conclusion").asText());
+        assertEquals("9-9", ranges(d, "late"));
+    }
+
+    @Test void aRecordNotUnderstoodHasNoEventTimeAndARejectedOneIsLateByTheLaterTime() {
+        Driver d = driver();
+        d.cut(done(T + 9999));
+        d.input(InputParser.MESSAGES, intake(0, "not-in-this-version", "EventTime", T + H));
+        d.input(InputParser.MESSAGES, intake(1, "rejected", "EventTime", T + 9999));
+        d.input(InputParser.MESSAGES, intake(2, "rejected", "EventTime", T + 10_000));
+        d.cut(d.w1);
+        assertEquals("0-1", ranges(d, "late"));
+        assertEquals("", ranges(d, "notUnderstood"));
+        assertEquals("reported", table(d).get("intake:2").get("conclusion").asText());
+    }
+
+    @Test void aSetOfNumbersHoldsRanges() {
+        JoiningResults.NumberSet s = new JoiningResults.NumberSet();
+        for (long n : new long[] {5, 3, 4, 9, 0, 9}) s.add(n);
+        assertEquals("[{\"from\":0,\"to\":0},{\"from\":3,\"to\":5},{\"from\":9,\"to\":9}]", s.toJson().toString());
+        assertEquals("[{\"from\":1,\"to\":2},{\"from\":6,\"to\":8}]", s.missing().toJson().toString());
+        s.remove(4); s.remove(7);
+        assertTrue(s.contains(3) && !s.contains(4) && s.contains(5) && s.highest() == 9);
+        assertEquals(s.toJson(), JoiningResults.NumberSet.fromJson(s.toJson()).toJson());
+        assertEquals("[{\"from\":3,\"to\":3}]", new JoiningResults.NumberSet().add(BigInteger.valueOf(1), BigInteger.valueOf(4)).minus(new JoiningResults.NumberSet().add(1).add(2).add(4).add(5)).toJson().toString());
+        BigInteger top = BigInteger.TWO.pow(64).subtract(BigInteger.ONE);
+        assertEquals("[{\"from\":\"" + top + "\",\"to\":\"" + top + "\"}]", JoiningResults.NumberSet.fromJson(new JoiningResults.NumberSet().add(top).toText()).toText().toString());
+        s.add(BigInteger.ONE, BigInteger.valueOf(8));
+        assertEquals("[{\"from\":0,\"to\":9}]", s.toJson().toString());
     }
 }

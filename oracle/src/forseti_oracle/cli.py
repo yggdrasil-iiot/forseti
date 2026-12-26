@@ -243,7 +243,8 @@ def _run(a, out, err, acks) -> int:
             def unapplied(d):
                 s = s1.station_of(d.read.parsed.device)
                 return s in frozen and (frozen[s] is None or d.cut > frozen[s])
-            r1 = s1.evaluate([d for d in ds if d.topic != "quality.incidents"], admission, w1, unapplied)
+            r1 = s1.evaluate([d for d in ds if d.topic != "quality.incidents"], admission, w1, unapplied,
+                             closing=lambda index, station: completed.closing(station, index))
             tables = {}
             if a.command in ("stage1", "all"):
                 tables[stage1.WORK_RECORDS] = r1.work_records

@@ -3,7 +3,7 @@
  "kind": "DataContract",
  "id": "forseti-journals",
  "name": "Forseti output journals",
- "version": "1.2.0",
+ "version": "1.3.0",
  "status": "active",
  "description": {
   "purpose": "The output of forseti: which unit was at which station with which evidence, and which units an incident may have affected.",
@@ -2241,7 +2241,7 @@
         {
          "name": "conclusion",
          "logicalType": "string",
-         "description": "Result and intake. withdrawn: every record it was made of is in conflict with another of the same number.",
+         "description": "Result and intake. withdrawn: every record it was made of is in conflict with another of the same number. late (intake only): the record came after the correction horizon, or its number or ResultId was already settled; it changed no other result or intake row.",
          "enum": [
           {
            "value": "one-result"
@@ -2260,6 +2260,9 @@
           },
           {
            "value": "withdrawn"
+          },
+          {
+           "value": "late"
           }
          ]
         },
@@ -2370,7 +2373,7 @@
         {
          "name": "contents",
          "logicalType": "array",
-         "description": "Result only: every different content received under the ResultId.",
+         "description": "Result only: every different content received under the ResultId. Late ones are left out.",
          "items": {
           "logicalType": "object",
           "required": true,
@@ -2481,7 +2484,7 @@
         {
          "name": "entry",
          "logicalType": "string",
-         "description": "Intake only: Intake/Entry, or result-without-id.",
+         "description": "Intake only: Intake/Entry, result-without-id, or result for a late one.",
          "enum": [
           {
            "value": "opened"
@@ -2494,6 +2497,9 @@
           },
           {
            "value": "result-without-id"
+          },
+          {
+           "value": "result"
           }
          ]
         },
@@ -2529,7 +2535,7 @@
         {
          "name": "visits",
          "logicalType": "array",
-         "description": "Intake only: the visits the event time falls in, whose results are therefore not all usable.",
+         "description": "Intake only: the visits the event time falls in, whose results are therefore not all usable. Empty for a late one.",
          "items": {
           "logicalType": "object",
           "logicalTypeOptions": {
@@ -2588,7 +2594,8 @@
             "highest",
             "missing",
             "conflicts",
-            "notUnderstood"
+            "notUnderstood",
+            "late"
            ]
           },
           "properties": [
@@ -2646,7 +2653,7 @@
             "name": "conflicts",
             "logicalType": "array",
             "required": true,
-            "description": "Numbers that carry two contents.",
+            "description": "Numbers that carry two contents. Late ones are left out.",
             "items": {
              "logicalType": "object",
              "required": true,
@@ -2682,7 +2689,43 @@
             "name": "notUnderstood",
             "logicalType": "array",
             "required": true,
-            "description": "Numbers of a record kind or entry this version does not know.",
+            "description": "Numbers of a record kind or entry this version does not know. Late ones are left out.",
+            "items": {
+             "logicalType": "object",
+             "required": true,
+             "logicalTypeOptions": {
+              "required": [
+               "from",
+               "to"
+              ]
+             },
+             "properties": [
+              {
+               "name": "from",
+               "logicalType": "integer",
+               "required": true,
+               "logicalTypeOptions": {
+                "minimum": 0,
+                "format": "i64"
+               }
+              },
+              {
+               "name": "to",
+               "logicalType": "integer",
+               "required": true,
+               "logicalTypeOptions": {
+                "minimum": 0,
+                "format": "i64"
+               }
+              }
+             ]
+            }
+           },
+           {
+            "name": "late",
+            "logicalType": "array",
+            "required": true,
+            "description": "Numbers of late records: those that came after the correction horizon, or whose number or ResultId was already settled.",
             "items": {
              "logicalType": "object",
              "required": true,
@@ -2720,7 +2763,7 @@
         {
          "name": "sequenceGaps",
          "logicalType": "array",
-         "description": "Coverage only: SequenceNumbers not seen between two results in event-time order. A hint, not evidence of a loss.",
+         "description": "Coverage only: SequenceNumbers not seen between two results in event-time order. A hint, not evidence of a loss. Only between results still kept for correction; the number of a settled or late result is not a hole.",
          "items": {
           "logicalType": "object",
           "required": true,

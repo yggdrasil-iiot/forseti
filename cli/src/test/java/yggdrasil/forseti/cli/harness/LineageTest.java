@@ -85,7 +85,7 @@ class LineageTest {
             JsonNode contract = d.at("/outputFacets/forseti_contract");
             named.add(d.get("name").asText());
             assertEquals(d.get("name"), contract.get("topic"));
-            assertEquals("forseti-journals 1.2.0", contract.get("id").asText() + " " + contract.get("version").asText());
+            assertEquals("forseti-journals 1.3.0", contract.get("id").asText() + " " + contract.get("version").asText());
             assertEquals(Canonical.digestOf(Files.readAllBytes(Path.of("..", "schemas", JournalContract.FILE))), contract.get("sha256").asText());
         }
         assertEquals(written, named);

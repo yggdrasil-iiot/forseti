@@ -323,7 +323,12 @@ public final class Stage1 {
         Inputs.ProcessMessage m = (Inputs.ProcessMessage) r.parsed();
         if (m.recordKind() != null) {   // S13: the door wrote its disposition; its rows are made at the cut close
             JoiningResults.Joined x = JoiningResults.of(r);
-            if (s.joined.putIfAbsent(x.key(), x) == null) { s.joinedVisits = null; joinedBy(c); }
+            if (s.joined.containsKey(x.key())) return;
+            s.joinedVisits = null; joinedBy(c);
+            if (!late(s, x, aw)) { s.joined.put(x.key(), x); return; }
+            numbersOf(s, x).late(x);
+            s.joinedNumbers.touch(JoiningResults.streamKey(x));
+            s.lateJoined.add(new JoiningResults.Late(x, c.cause, c.trigger));
             return;
         }
         String digest = r.payloadDigest().sha256(), rule = r.payloadDigest().rule(), kind = "message";
@@ -551,7 +556,7 @@ public final class Stage1 {
         Ctx c = new Ctx(s, out, cause, null, w);
         recompute(c, w, null);
         // a cut may bring records and no time: a row it changes then names its input, as a timer at w would belong to the cut before
-        if (!s.joined.isEmpty()) joiningResults(s.joinedCause == null ? c : new Ctx(s, out, s.joinedCause, s.joinedTrigger, w));
+        if (!s.joined.isEmpty() || !s.joinedNumbers.isEmpty()) joiningResults(s.joinedCause == null ? c : new Ctx(s, out, s.joinedCause, s.joinedTrigger, w));
         s.joinedCause = null; s.joinedTrigger = null;
         List<VisitClaim> online = new ArrayList<>();
         if (plc == null) for (VisitClaim v : VisitClaim.derive(s, controls.firstWins())) if (v.online()) online.add(v);
@@ -600,9 +605,58 @@ public final class Stage1 {
         for (VisitClaim v : plc != null ? plc.derive(s).visits : VisitClaim.derive(s, controls.firstWins()))
             visits.add(new JoiningResults.Visit(v.visitRef, v.unitId, v.enter - tolE, v.windowUpper(tolL), v.retracted()));
         for (JoiningResults.Visit v : visits) sig.append(v).append('\n');
-        if (sig.toString().equals(s.joinedVisits)) return;
-        for (JoiningResults.Out x : JoiningResults.rows(s.joined.values(), visits)) c.row(JOINING_RESULTS, x.key(), x.body(), s.joiningRows);
+        boolean changed = !sig.toString().equals(s.joinedVisits);
+        if (changed) for (JoiningResults.Out x : JoiningResults.rows(s.joined.values(), visits)) c.row(JOINING_RESULTS, x.key(), x.body(), s.joiningRows);
+        if (settleJoined(s, c.eventTimeAt) || changed)
+            for (JoiningResults.Out x : JoiningResults.coverage(s.joined.values(), s.joinedNumbers.values())) c.row(JOINING_RESULTS, x.key(), x.body(), s.joiningRows);
         s.joinedVisits = sig.toString();
+        for (JoiningResults.Late l : s.lateJoined) {   // after the rows of the kept records: a late one never replaces a row
+            JoiningResults.Out x = JoiningResults.late(l.record());
+            if (x != null && !s.joiningRows.has(s.generation, x.key())) new Ctx(s, c.out, l.cause(), l.trigger(), c.eventTimeAt).row(JOINING_RESULTS, x.key(), x.body(), s.joiningRows);
+        }
+        s.lateJoined.clear();
+    }
+
+    /** S13: no arrival that is still admitted can hold this time, as for a sample (S3). */
+    private boolean aged(JoiningResults.Joined x, long w) { return x.last() + tolE + H + L <= w; }
+
+    /** S13: a record that comes after its time, or whose number or result has settled, changes nothing any more. */
+    private boolean late(Stage1State s, JoiningResults.Joined x, Long aw) {
+        if (aw != null && aged(x, aw)) return true;
+        JoiningResults.Numbers n = s.joinedNumbers.get(JoiningResults.streamKey(x));
+        if (n != null && n.settled.contains(x.seq())) return true;
+        if (!x.kind().equals(JoiningResults.RESULT) || x.resultId() == null || !s.joiningRows.has(s.generation, JoiningResults.resultKey(x))) return false;
+        for (JoiningResults.Joined y : s.joined.values())   // a result with a row and no kept record has settled
+            if (y.kind().equals(JoiningResults.RESULT) && x.resultId().equals(y.resultId()) && x.device().equals(y.device()) && x.edge().equals(y.edge()) && x.group().equals(y.group())) return false;
+        return true;
+    }
+    private static JoiningResults.Numbers numbersOf(Stage1State s, JoiningResults.Joined x) {
+        String k = JoiningResults.streamKey(x);
+        JoiningResults.Numbers n = s.joinedNumbers.get(k);
+        if (n == null) s.joinedNumbers.put(k, n = JoiningResults.Numbers.of(x));
+        return n;
+    }
+
+    /** S13 at the cut close, after the rows of the kept records: records past their time that no online visit's window contains leave with
+     *  their companions ({@link JoiningResults#settled}); their rows stay, and of them only the numbers. True when any left. */
+    private boolean settleJoined(Stage1State s, long w) {
+        boolean any = false;
+        for (JoiningResults.Joined x : s.joined.values()) if (aged(x, w)) { any = true; break; }
+        if (!any) return false;
+        List<JoiningResults.Visit> online = new ArrayList<>();
+        for (VisitClaim v : plc != null ? plc.derive(s).visits : VisitClaim.derive(s, controls.firstWins()))
+            if (v.online()) online.add(new JoiningResults.Visit(v.visitRef, v.unitId, v.enter - tolE, v.windowUpper(tolL), v.retracted()));
+        List<JoiningResults.Joined> gone = JoiningResults.settled(s.joined.values(), x -> {
+            Long t = x.happened();
+            return aged(x, w) && (t == null || online.stream().noneMatch(v -> v.touches(t)));
+        });
+        Map<List<Object>, List<JoiningResults.Joined>> numbers = new LinkedHashMap<>();
+        for (JoiningResults.Joined x : gone) { numbers.computeIfAbsent(List.of(JoiningResults.streamKey(x), x.seq()), k -> new ArrayList<>()).add(x); s.joined.remove(x.key()); }
+        for (List<JoiningResults.Joined> claims : numbers.values()) {
+            numbersOf(s, claims.get(0)).settle(claims);
+            s.joinedNumbers.touch(JoiningResults.streamKey(claims.get(0)));
+        }
+        return !gone.isEmpty();
     }
 
     /** Under plc-stamped, at the cut close: snapshots that no online visit reads and no visit still to come can need as its start's witness (P4) leave with their unclaimed samples (same bound), and the
