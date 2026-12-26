@@ -1,5 +1,6 @@
 package yggdrasil.forseti.core;
 
+import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.util.DefaultIndenter;
@@ -23,6 +24,15 @@ public final class Json {
         .enable(DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);   // "{} {}" is two values, not JSON; Python's json.loads refuses it too (Extra data)
 
+    /** {@link #JSON} for forseti's own stored state, whose field names are the keys of its entries: a parser that keeps every name it has
+     *  read in a table refuses a state of many similar keys as an attack. So no name is kept here. Inputs from outside keep the check. */
+    private static final ObjectMapper STORED = stored();
+    private static ObjectMapper stored() {
+        ObjectMapper m = JSON.copy();
+        m.getFactory().disable(JsonFactory.Feature.CANONICALIZE_FIELD_NAMES).disable(JsonFactory.Feature.FAIL_ON_SYMBOL_HASH_OVERFLOW);
+        return m;
+    }
+
     /** 2^53 - 1, the largest integer both JCS libraries print identically. */
     public static final long MAX_SAFE = 9007199254740991L;
     /** A closed range of integers a reader accepts. */
@@ -40,8 +50,11 @@ public final class Json {
 
     private Json() {}
 
-    public static JsonNode read(byte[] b) {
-        try { return JSON.readTree(b); }
+    public static JsonNode read(byte[] b) { return read(JSON, b); }
+    /** Reads bytes that forseti wrote to its own state store ({@link #STORED}), as strictly as {@link #read(byte[])}. */
+    public static JsonNode readStored(byte[] b) { return read(STORED, b); }
+    private static JsonNode read(ObjectMapper m, byte[] b) {
+        try { return m.readTree(b); }
         catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalArgumentException("not-json: " + e.getOriginalMessage(), e); }
         catch (IOException e) { throw new IllegalArgumentException("not-json: " + e.getMessage(), e); }
     }
