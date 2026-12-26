@@ -300,9 +300,44 @@ jobs:
   # gate/flink-shards.json, each its own job and stack (one broker, the pinned image of live/stack-lock.json that the gate starts in
   # Docker and removes; each job of each run in its own application-mode cluster), every horizon recording in a shard of its own, the
   # oracle unchanged. The launcher and the engine path are packaged once (flink-package), so every shard runs the same engine artifact
-  # (the aggregate refuses shards of different engine digests). It runs fresh on every pull request: core-evidence reuse never replaces it.
+  # (the aggregate refuses shards of different engine digests).
+  #
+  # A pull request that changes no input of the gate (scripts/flink-input-key.sh: documents, the bridge, the loop, Java tests, scripts)
+  # reuses the Flink evidence of a successful push run on main with the same key (owner decision of 2026-12-26): flink-aggregate then
+  # re-verifies it with the producer's engine (scripts/verify-reused-flink-evidence.sh). Push runs on main, manual runs, the nightly and
+  # any key without such a run execute everything, so a change of the core, the engine, the oracle, the launcher or the plans always does.
+  flink-reuse:
+    name: flink evidence from main
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: {contents: read, actions: read}
+    outputs:
+      run-id: ${{ steps.find.outputs.run-id }}
+      head-sha: ${{ steps.find.outputs.head-sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: A successful main push run with this checkout's Flink-input key
+        id: find
+        continue-on-error: true   # a lookup that fails leaves run-id empty: the full gate runs
+        env: {GH_TOKEN: "${{ github.token }}", REPO: "${{ github.repository }}"}
+        run: |
+          key=$(bash scripts/flink-input-key.sh)
+          echo "flink-input key $key"
+          for id in $(gh api "repos/$REPO/actions/artifacts?name=flink-evidence-$key&per_page=100" --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | reverse | .[].workflow_run.id'); do
+            read -r event branch conclusion path repo sha <<< "$(gh api "repos/$REPO/actions/runs/$id" --jq '[.event, .head_branch, .conclusion, .path, .head_repository.full_name, .head_sha] | @tsv')"
+            if [ "$event" = push ] && [ "$branch" = main ] && [ "$conclusion" = success ] && [ "$path" = .github/workflows/ci.yml ] && [ "$repo" = "$REPO" ]; then
+              echo "reusing run $id (main@$sha)"
+              echo "run-id=$id" >> "$GITHUB_OUTPUT"
+              echo "head-sha=$sha" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "run $id not usable: $event $branch $conclusion $path $repo"
+          done
+          echo "no successful main push run with this key: the full gate runs"
   flink-package:
     name: flink gate, package the launcher and the engine path
+    needs: [flink-reuse]
+    if: ${{ !cancelled() && (needs.flink-reuse.result == 'skipped' || (needs.flink-reuse.result == 'success' && needs.flink-reuse.outputs.run-id == '')) }}
     runs-on: ubuntu-latest
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
@@ -342,6 +377,7 @@ jobs:
   flink-gate:
     name: flink gate shard ${{ matrix.shard }}
     needs: [flink-package]
+    if: ${{ !cancelled() && needs.flink-package.result == 'success' }}   # a skipped flink-reuse would skip it
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -379,6 +415,7 @@ jobs:
   flink-control:
     name: flink control ${{ matrix.run.control }} on shard ${{ matrix.run.shard }}
     needs: [flink-package]
+    if: ${{ !cancelled() && needs.flink-package.result == 'success' }}   # a skipped flink-reuse would skip it
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -418,6 +455,7 @@ jobs:
   flink-theta-selftest:
     name: flink control theta retry self-test on shard restart-21
     needs: [flink-package]
+    if: ${{ !cancelled() && needs.flink-package.result == 'success' }}   # a skipped flink-reuse would skip it
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -485,29 +523,63 @@ jobs:
   # assertions R-*, FL-* over every run summary) and every shard's own results; it prints `assertions run N / expected N` and must exit 0.
   flink-aggregate:
     name: flink gate, every shard
-    needs: [flink-package, flink-gate, flink-control, flink-control-aggregate]
+    needs: [flink-reuse, flink-package, flink-gate, flink-control, flink-control-aggregate]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {contents: read, actions: read}
+    env:
+      REUSED_RUN: ${{ needs.flink-reuse.outputs.run-id }}
     steps:
-      - name: Every Flink shard, control and control aggregate job succeeded
+      - name: Every Flink shard, control and control aggregate job succeeded (full mode)
         run: |
-          echo "package: ${{ needs.flink-package.result }}; shards: ${{ needs.flink-gate.result }}; controls: ${{ needs.flink-control.result }}; control aggregates: ${{ needs.flink-control-aggregate.result }}"
-          [ "${{ needs.flink-package.result }}" = success ] && [ "${{ needs.flink-gate.result }}" = success ] && [ "${{ needs.flink-control.result }}" = success ] && [ "${{ needs.flink-control-aggregate.result }}" = success ]
+          echo "reuse: ${{ needs.flink-reuse.result }} run '${REUSED_RUN}'; package: ${{ needs.flink-package.result }}; shards: ${{ needs.flink-gate.result }}; controls: ${{ needs.flink-control.result }}; control aggregates: ${{ needs.flink-control-aggregate.result }}"
+          if [ -z "$REUSED_RUN" ]; then
+            [ "${{ needs.flink-package.result }}" = success ] && [ "${{ needs.flink-gate.result }}" = success ] && [ "${{ needs.flink-control.result }}" = success ] && [ "${{ needs.flink-control-aggregate.result }}" = success ] || exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {path: forseti}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: {java-version: '17.0.21+9', distribution: temurin}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: env.REUSED_RUN == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: flink-engine, path: forseti}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: env.REUSED_RUN == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {pattern: flink-shard-*, path: forseti/build/flink-shards, merge-multiple: true}
       - name: Flink gate over every shard
+        if: env.REUSED_RUN == ''
         working-directory: forseti
         run: java -Dforseti.engine.path=engine-flink/target/engine -jar cli/target/forseti.jar gate --engine flink --aggregate build/flink-shards --out build/flink
+      - name: The producer's engine and reports
+        if: env.REUSED_RUN != ''
+        working-directory: forseti
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: bash scripts/fetch-reused-flink-evidence.sh "$GITHUB_REPOSITORY" "$REUSED_RUN" build/flink-reused
+      - name: Re-verify the reused main evidence
+        if: env.REUSED_RUN != ''
+        working-directory: forseti
+        env: {FORSETI_PRODUCER: "run ${{ needs.flink-reuse.outputs.run-id }} main@${{ needs.flink-reuse.outputs.head-sha }}"}
+        run: bash scripts/verify-reused-flink-evidence.sh build/flink-reused python3
       - name: Flink gate report
-        if: always()
+        if: always() && env.REUSED_RUN == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: flink-gate, path: forseti/build/flink/, if-no-files-found: error}
+      - name: Report of the re-verification
+        if: always() && env.REUSED_RUN != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: flink-gate, path: forseti/build/flink-reused/out/, if-no-files-found: error}
+      # A main run's record for later pull requests; the lookup uses it only when the whole run succeeded, the self-test included.
+      - name: Evidence record for later pull requests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: forseti
+        env: {RUN_ID: "${{ github.run_id }}", SHA: "${{ github.sha }}"}
+        run: |
+          key=$(bash scripts/flink-input-key.sh)
+          echo "FLINK_KEY=$key" >> "$GITHUB_ENV"
+          KEY="$key" python3 -I -c 'import json,os;print(json.dumps({"run": os.environ["RUN_ID"], "sha": os.environ["SHA"], "inputKey": os.environ["KEY"]}))' > ../flink-evidence.json
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "flink-evidence-${{ env.FLINK_KEY }}", path: flink-evidence.json, if-no-files-found: error}
   # forseti requirements (spec 705, plan D14): injection 24 on both raw placements and comparison item 5, recorded against this run's
   # Flink gate report. It runs on pushes to main and on manual runs, never on a pull request, so it never blocks one; it exits 0 when
   # every requirement is recorded, a miss included (a miss makes the engine ineligible, not the run red). Its report and runs are kept
@@ -552,7 +624,7 @@ jobs:
   # scripts/check-control-report.py checks (layout live).
   flink-live-reference:
     name: flink live replay, register the reference
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.flink-package.result == 'success' }}
     needs: [flink-package]
     runs-on: ubuntu-latest
     outputs:
@@ -577,7 +649,7 @@ jobs:
         with: {name: flink-live-reference, path: forseti/build/live-reference/, if-no-files-found: error}
   flink-live-replay:
     name: flink live replay ${{ matrix.control }}
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.flink-package.result == 'success' && needs.flink-live-reference.result == 'success' }}
     needs: [flink-package, flink-live-reference]
     runs-on: ubuntu-latest
     timeout-minutes: 120
