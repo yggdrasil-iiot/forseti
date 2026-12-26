@@ -273,8 +273,9 @@ class Visit:
         return self.enter, (self.attribution_end if self.attribution_end is not None else INF)
 
 
-def visits_of(station: str, idents: dict, profile: dict, w1) -> list[Visit]:
-    """S4, S5 (retraction part), S7 and ``attributionEnd`` for one read point, from the stored occupancy identities of that station."""
+def visits_of(station: str, idents: dict, profile: dict, w1, expired: dict | None = None) -> list[Visit]:
+    """S4, S5 (retraction part), S7 and ``attributionEnd`` for one read point, from the stored occupancy identities of that station.
+    ``expired``: visit key -> the retraction an expired visit had then, which no later input changes (S3)."""
     enter_step, leave_step = profile["enter"]["bizStep"], profile["leave"]["bizStep"]
     visits: dict[tuple, Visit] = {}
     for (source, eid), ident in idents.items():
@@ -331,6 +332,8 @@ def visits_of(station: str, idents: dict, profile: dict, w1) -> list[Visit]:
     for v in out:
         if getattr(v, "overlap", False) and v.retraction is None:
             v.retraction = {"reason": "overlap", "errorReason": None}
+        if expired and key_text(v.ref) in expired:
+            v.retraction = expired[key_text(v.ref)]
     # attributionEnd of an open visit: the enter of the earliest later non-retracted arrival at the read point
     for v in out:
         if v.leave is None:
@@ -533,6 +536,10 @@ class Sample:
         return self.member.sourceTs
 
     @property
+    def triple(self) -> tuple:
+        return (self.device, self.member.metric, self.member.sourceTs)
+
+    @property
     def mid(self) -> tuple:
         return (self.device, self.member.metric, self.member.sourceTs, vkey(self.member.value), self.member.uaStatusCode)
 
@@ -563,6 +570,7 @@ class Result:
     visits: dict                    # station -> [Visit]
     quarantine: list                # Delivery of conflicting inputs
     sample_digests: dict = field(default_factory=dict)   # key JSON -> bodyDigest of the sample row (see row_digest)
+    counted: dict = field(default_factory=dict)          # visit key JSON -> the samples its work record counts (occupancy-join)
 
 
 class Stage1:
@@ -586,6 +594,7 @@ class Stage1:
         self.catalog = {m.equipment_path for m in rs.members.values()}
         self.joining = joining.definitions_of(joining_definitions, self.definitions, self.catalog)
         self.identity_entries = {e["equipmentPath"]: e for e in a["identity"].get("members", [])}
+        self._expiries: dict = {}     # (station, first cut after an expiry) -> (what was delivered before it, Result); see _before
 
     # -- S1 ------------------------------------------------------------------------------------------------------------------
 
@@ -614,9 +623,9 @@ class Stage1:
 
     # -- the evaluation ------------------------------------------------------------------------------------------------------
 
-    def evaluate(self, deliveries: list[Delivery], admission, w1: dict) -> Result:
+    def evaluate(self, deliveries: list[Delivery], admission, w1: dict, only: str | None = None) -> Result:
         """``admission(cut, station)``: the ``admissionW`` the cut log records for that station at that cut (None before the first
-        progress); ``w1``: station -> the ``W1`` of the evaluated cut."""
+        progress); ``w1``: station -> the ``W1`` of the evaluated cut; ``only``: just that station's rows."""
         order = sorted(deliveries, key=contract_key)
         disps: list[Disposition] = []
         quarantine: list[Delivery] = []
@@ -676,6 +685,7 @@ class Stage1:
                     disps.append(Disposition(d, MESSAGES, ident, "message", "rejected", "definition-mismatch", _refs(d)))
                     continue
                 messages.append((d, m))
+        session_devices = {d.read.parsed.device for d in order if d.topic == SESSIONS and not d.read.rejected}
         for disp in disps:
             if disp.delivery.topic == SESSIONS and disp.disposition == "accepted":
                 s = disp.delivery.read.parsed
@@ -779,7 +789,8 @@ class Stage1:
         rows: dict[str, dict] = {}
         digests: dict[str, str] = {}
         visits_out: dict[str, list] = {}
-        for station in self.rs.stations:
+        counted: dict[str, dict] = {}
+        for station in self.rs.stations if only is None else [only]:
             W = w1.get(station)
             ss = samples_by_station[station]
             obs_times: dict[str, list] = {}
@@ -807,6 +818,13 @@ class Stage1:
                 return out
             dev_sessions = known(None, W)
             occ_visits = visits_of(station, occ[station], self.rs.occupancy, W)
+            held: dict[str, tuple] = {}
+            if self.mode != "plc-stamped":
+                moments = [(c, admission(c, station)) for c in sorted({d.cut for d in deliveries})]
+                lives = [(v, self._lives(v, occ[station], moments)) for v in occ_visits]
+                held = self._expired(station, lives, deliveries, admission)
+                if held:
+                    occ_visits = visits_of(station, occ[station], self.rs.occupancy, W, {k: x[0] for k, x in held.items()})
             if self.mode == "plc-stamped":
                 evidence = {dev: evidence_of(claims_of(said[dev]), self.max_missing, self.P) for dev in devices if dev in said}
                 vs = self.plc_visits_of(station, ss, W, disps, evidence)
@@ -814,8 +832,9 @@ class Stage1:
                     occ_visits = []
             else:
                 vs = occ_visits
-            # an expired visit stays as it was (spec 536): session events and sample numbers that came after its expiry do not reach it
-            cuts = sorted({c for dev in devices for c, _ in sessions.get(dev, [])} | {x[0] for dev in devices for x in said.get(dev, [])})
+            # an expired plc-stamped visit stays as it was (spec 536): session events and sample numbers that came after its expiry do not reach it
+            cuts = [] if self.mode != "plc-stamped" else \
+                sorted({c for dev in devices for c, _ in sessions.get(dev, [])} | {x[0] for dev in devices for x in said.get(dev, [])})
             bounds = [(c, admission(c, station)) for c in cuts]
             views: dict[int, dict] = {}
             for v in vs:
@@ -828,6 +847,22 @@ class Stage1:
                         views[later[0]] = known(later[0] - 1, later[1])
                     v.then = views[later[0]]
             self.attribute(station, ss, vs, dev_sessions, occ_visits)
+            fixed = {k: row for x in held.values() for k, row in x[2].items()}
+            if fixed:       # what an expired visit's record counts stays with it, and counts for no other visit
+                taken = {s.triple: fixed[s.skey] for s in ss if s.skey in fixed}
+                for s in ss:
+                    if s.triple in taken and s.admitted:
+                        s.candidate = None
+                        if s.skey in fixed:
+                            s.row = fixed[s.skey]
+                        elif s.row["state"] != "quarantined":    # another delivery of that observation (S2) belongs where it does
+                            s.row = {**taken[s.triple], "active": s.row["active"]}
+            if self.mode != "plc-stamped":      # only the sessions of its device can change the row of a sample past its bound
+                late = [s for s in ss if s.admitted and s.ts is not None and s.device in session_devices]
+                if late:
+                    done = self._final(station, late, lives, moments, deliveries, admission)
+                    for s in late:
+                        s.row = done.get(s.skey, s.row)
             by_candidate: dict[int, list] = {}
             ref_texts: dict[int, str] = {}
             for s in ss:
@@ -836,10 +871,17 @@ class Stage1:
                 if s.candidate is not None:
                     by_candidate.setdefault(id(s.candidate), []).append(s)
             for v in vs:
+                if key_text(v.ref) in held:
+                    work[key_text(v.ref)] = held[key_text(v.ref)][1]
+                    continue
+                if self.mode != "plc-stamped":
+                    lo, hi = self.interval_j(v, W)
+                    counted[key_text(v.ref)] = {s.skey: s.row for s in by_candidate.get(id(v), []) if lo <= s.ts < hi
+                                                and (s.row["state"] == "attributed" or s.row["reason"] == "bad-quality")}
                 body = self.work_record_body(v, by_candidate.get(id(v), []), dev_sessions if v.then is None else v.then, W)
                 work[key_text(v.ref)] = body
             visits_out[station] = vs
-        return Result(work, rows, disps, visits_out, quarantine, digests)
+        return Result(work, rows, disps, visits_out, quarantine, digests, counted)
 
     def of_joining_device(self, d: Delivery) -> bool:
         """Whether the reject collector judges ``d`` because its device sends joining records; a starved station never holds it back."""
@@ -876,11 +918,7 @@ class Stage1:
         arriving = o.bizStep == self.rs.occupancy["enter"]["bizStep"]
         target = (o.source, o.eventId) if arriving else (o.source, o.arrivalEventId)
         # admission is judged against the visit as it stood at the last committed progress: the inputs of earlier cuts
-        committed = {k: OccIdentity(x.source, x.event_id, [y for y in x.stored if y.disposition.delivery.cut < d.cut], x.conflict, x.correction_conflict)
-                     for k, x in idents.items()}
-        for k, x in committed.items():
-            x.conflict = len({y.content for y in x.stored}) > 1
-            x.correction_conflict = len({y.declaration for y in x.stored if y.declaration is not None}) > 1
+        committed = self._as_of(idents, d.cut)
         current = {self._ref_key(v.ref): v for v in visits_of(station, committed, self.rs.occupancy, None)}
         visit = current.get(target)
         disp = Disposition(d, OCCUPANCY, ident, part, "accepted", "accepted", _refs(d))
@@ -927,6 +965,16 @@ class Stage1:
                 disp.reason = "late-after-settlement"
         rec.stored.append(entry)
         disps.append(disp)
+
+    @staticmethod
+    def _as_of(idents: dict, cut: int) -> dict:
+        """The stored identities as the cuts before ``cut`` left them."""
+        out = {k: OccIdentity(x.source, x.event_id, [y for y in x.stored if y.disposition.delivery.cut < cut], x.conflict, x.correction_conflict)
+               for k, x in idents.items()}
+        for x in out.values():
+            x.conflict = len({y.content for y in x.stored}) > 1
+            x.correction_conflict = len({y.declaration for y in x.stored if y.declaration is not None}) > 1
+        return out
 
     @staticmethod
     def _ref_key(ref: dict) -> tuple:
@@ -982,12 +1030,6 @@ class Stage1:
                 blind, blind_reason = self._pick(s.ts, self._candidates(s.ts, windows, starts))
                 s.candidate = blind
                 sess = dev_sessions.get(s.device, DeviceSessions())
-                if blind is not None and blind.then is not None and s.qclass not in ("bad", "uncertain-rejected"):
-                    past = blind.then.get(s.device, DeviceSessions())
-                    if _inside(s.ts, past.down) or _inside(s.ts, past.unknown):
-                        s.candidate = None       # not the visit's when it expired: its record stays without the sample
-                    else:
-                        sess = past
                 if not finite(s.member.value):
                     reason = "non-finite"
                     s.candidate = None
@@ -1004,6 +1046,71 @@ class Stage1:
                 else:
                     reason = blind_reason
             s.row = {"sourceTs": s.ts, "state": state, "reason": reason, "active": self.active_of(s), "attributedTo": to}
+
+    def _lives(self, v, idents: dict, bounds: list) -> tuple:
+        """One visit through ``bounds`` (every cut that brought something, with its admissionW), judged in each cut by what had come before
+        it, so a departure cancelled later does not move an expiry into the past: ``(spans, first)``. ``spans``: (leave, from, to) while it was
+        online and closed, ``to`` exclusive; ``first``: the first ``(cut, admissionW)`` that finds it expired, or None."""
+        ref = self._ref_key(v.ref)
+        own = {k: x for k, x in idents.items() if k == ref or any((y.occ.source, y.occ.arrivalEventId) == ref for y in x.stored)}
+        changes = sorted({y.disposition.delivery.cut for x in own.values() for y in x.stored})
+        spans, n, then = [], -1, None
+        for c, aw in bounds:
+            if bisect.bisect_left(changes, c) != n:
+                n = bisect.bisect_left(changes, c)
+                then = next((x for x in visits_of(None, self._as_of(own, c), self.rs.occupancy, None) if x.ref == v.ref), None)
+            if then is None:
+                continue
+            if aw is not None and aw >= (then.leave if then.leave is not None else then.enter) + self.H + self.L:
+                return spans, (c, aw)
+            if then.leave is not None:
+                spans.append((then.leave, c))
+        return spans, None
+
+    def _before(self, station: str, first: tuple, deliveries: list, admission) -> "Result":
+        """The evaluation of what was delivered before the cut ``first[0]``, at the W1 that cut was admitted with."""
+        before = [d for d in deliveries if d.cut < first[0]]
+        kept = self._expiries.get((station, first))
+        if kept is None or len(kept[0]) != len(before) or any(a is not b for a, b in zip(kept[0], before)):
+            kept = self._expiries[(station, first)] = (before, self.evaluate(before, admission, {station: first[1]}, only=station))
+        return kept[1]
+
+    def _final(self, station: str, ss: list, lives: list, bounds: list, deliveries: list, admission) -> dict[str, dict]:
+        """S3 under occupancy-join: sample key -> its row, once final: no arrival that is still admitted can claim the sample, and no visit
+        whose window contains it is online. (An open visit expires before the bound of any sample it contains.) ``ss``: the samples to look at."""
+        at = {c: i for i, (c, _) in enumerate(bounds)}
+        spans = [(v.enter - self.tolE, leave + self.tolL, at[c]) for v, (closed, _) in lives for leave, c in closed]
+        admitted = [-1 if aw is None else aw for _, aw in bounds]
+        firsts: dict[tuple, list] = {}
+        for s in ss:
+            i = bisect.bisect_left(admitted, s.ts + self.tolE + self.H + self.L)
+            if i == len(bounds):
+                continue
+            held = {j for lo, hi, j in spans if j >= i and lo <= s.ts < hi}
+            while i in held:
+                i += 1
+            if i < len(bounds):
+                firsts.setdefault(bounds[i], []).append(s.skey)
+        out = {}
+        for first in sorted(firsts):
+            rows = self._before(station, first, deliveries, admission).samples
+            out.update({k: rows[k] for k in firsts[first] if k in rows})
+        return out
+
+    def _expired(self, station: str, lives: list, deliveries: list, admission) -> dict[str, tuple]:
+        """S3 under occupancy-join: visit key -> (retraction, work record body, rows of the samples it counts) of every visit whose online
+        state expired before the last of these deliveries came. All three stay as they were, so they are read from an evaluation of what
+        was delivered until then; nothing delivered since needs undoing."""
+        out = {}
+        for v, (_, first) in sorted(lives, key=lambda x: x[1][1] or (0,)):
+            key = key_text(v.ref)
+            if first is None:
+                continue
+            r = self._before(station, first, deliveries, admission)
+            if key in r.work_records:
+                then = next(x for x in r.visits[station] if x.ref == v.ref)
+                out[key] = (then.retraction, r.work_records[key], r.counted[key])
+        return out
 
     def _attribute_plc(self, station, ss, vs, dev_sessions, occ_visits):
         for s in sorted(ss, key=lambda x: (-1 if x.ts is None else x.ts, x.skey)):

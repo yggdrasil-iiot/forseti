@@ -360,6 +360,7 @@ public final class Stage1 {
             ObjectNode sampleId = Ids.sampleId(m, x.metric());
             String key = VisitClaim.text(sampleId), part = Disposition.Part.member(x.metric());
             String memberKey = valueKey(x.value()) + "|" + x.uaStatusCode() + "|" + x.sourceTs() + "|" + x.serverTs();
+            boolean replay = x.sourceTs() != null && aw != null && x.sourceTs() < aw - H;
             Stage1State.Sample old = s.samples.get(key);
             if (old != null) {
                 if (number != null && old.memberKey.equals(memberKey) && !number.equals(old.number)) {   // the same message came without this number
@@ -369,6 +370,7 @@ public final class Stage1 {
                         prove(s, s.measurements.get(measurementKey(old.device, old.metric, old.sourceTs)));
                     }
                 }
+                if (replay && !controls.dropLate()) { c.disposition(r.origin(), part, kind, sampleId, digest, rule, Disposition.Reason.BEYOND_HORIZON, null); continue; }
                 if (old.memberKey.equals(memberKey)) { c.disposition(r.origin(), part, kind, sampleId, digest, rule, Disposition.Reason.IDENTICAL_REDELIVERY, null); continue; }
                 old.idConflict = true;   // one sampleId, two contents: both identity-conflict, the sample withdrawn
                 s.samples.touch(key);
@@ -384,8 +386,11 @@ public final class Stage1 {
                 full = true;
                 continue;
             }
-            boolean replay = x.sourceTs() != null && aw != null && x.sourceTs() < aw - H;
             if (replay && controls.dropLate()) continue;   // the drop-late control: no sample, no replay-required disposition
+            if (replay && s.sampleRows.has(s.generation, sampleId)) {   // it was here before and left the state: its row stays
+                c.disposition(r.origin(), part, kind, sampleId, digest, rule, Disposition.Reason.BEYOND_HORIZON, null);
+                continue;
+            }
             Stage1State.Sample smp = new Stage1State.Sample(sampleId, m.device(), x.metric(), memberKey, x.sourceTs(), x.uaStatusCode(), x.value(), active,
                 r.origin(), digest, rule, replay, number);
             s.samples.put(key, smp);
@@ -470,24 +475,34 @@ public final class Stage1 {
         if (!s.deadlines.remove(t.deadline(), t.key(), t.purpose())) return;   // cancelled or replaced meanwhile
         ObjectNode cause = Envelope.timerCause(causeKind, t.deadline());
         Ctx c = new Ctx(s, out, cause, null, w);
-        if (DeadlineIndex.EXPIRY.equals(t.purpose())) { if (plc != null) expirePlc(s, t.key()); else expire(s, t.key()); }
+        if (DeadlineIndex.EXPIRY.equals(t.purpose())) {
+            if (plc != null) expirePlc(s, t.key());
+            else { recompute(c, w, null); expire(s, t.key(), w); }   // what is fixed is the state at this W1, not at the last one
+        }
         recompute(c, w, null);
     }
 
-    /** S3: the expiry timer drops a visit's online state; its rows stay, and it stays a window candidate as a frozen summary. */
-    private void expire(Stage1State s, JsonNode visitRef) {
+    /** S3: the expiry timer drops a visit's online state; its work record and the samples it counts stay as they are, and it stays a window
+     *  candidate as a frozen summary. Its other samples (in a tolerance, or after J of an open visit) can still go to a later arrival. */
+    private void expire(Stage1State s, JsonNode visitRef, long w) {
         String key = VisitClaim.keyOf(visitRef);
         VisitClaim v = null;
         for (VisitClaim x : VisitClaim.derive(s, controls.firstWins())) if (x.key.equals(key) && x.online()) v = x;
         if (v == null) return;
-        s.expired.put(key, new Stage1State.Expired(v.visitRef, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), v.onlineExpiresAt(H, L)));
+        long enter = v.enter;
+        s.expired.put(key, new Stage1State.Expired(v.visitRef, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), !v.arrivalDeclared && !v.inputConflict, v.onlineExpiresAt(H, L)));
         String arrivalId = v.arrivalEventId, source = v.source;
         s.deliveries.removeIf((k, o) -> o.source.equals(source) && (o.eventId.equals(arrivalId)
             || o.list.stream().allMatch(d -> !d.arriving() && arrivalId.equals(d.content.path("arrivalEventId").asText()))));
         s.deadlines.cancelAll(visitRef);
-        dropSamples(s, x -> {
-            Stage1State.Measurement m = x.sourceTs == null ? null : s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
-            return (x.row != null && visitRef.equals(x.row.get("attributedTo"))) || (m != null && key.equals(m.coverageVisit));
+        long end = WorkRecord.jEnd(v, w, H);
+        s.samples.forEach((k, x) -> {
+            if (x.fixed || x.sourceTs == null || x.sourceTs < enter || x.sourceTs >= end) return;
+            Stage1State.Measurement m = s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
+            if (x.row == null || m == null || !key.equals(m.coverageVisit)) return;
+            if (!visitRef.equals(x.row.get("attributedTo")) && !"bad-quality".equals(x.row.path("reason").textValue())) return;
+            x.fixed = true;
+            s.samples.touch(k);
         });
     }
 
@@ -498,7 +513,7 @@ public final class Stage1 {
         VisitClaim v = null;
         for (VisitClaim x : plc.derive(s).visits) if (x.key.equals(key)) v = x;
         if (v == null) return;
-        s.expired.put(key, new Stage1State.Expired(v.visitRef, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), v.onlineExpiresAt(H, L)));
+        s.expired.put(key, new Stage1State.Expired(v.visitRef, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), !v.inputConflict, v.onlineExpiresAt(H, L)));
         s.deadlines.cancelAll(visitRef);
         dropSamples(s, x -> {
             Stage1State.Measurement m = x.sourceTs == null ? null : s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
@@ -528,11 +543,21 @@ public final class Stage1 {
         s.lastW1 = w;
         ObjectNode cause = Envelope.timerCause(causeKind, w);
         recompute(new Ctx(s, out, cause, null, w), w, null);
-        // unattributed samples stay until no admissible arrival can claim them (S3: an arrival is admitted while admissionW < enter + H + L)
+        List<VisitClaim> online = new ArrayList<>();
+        if (plc == null) for (VisitClaim v : VisitClaim.derive(s, controls.firstWins())) if (v.online()) online.add(v);
+        // S3: a sample stays until no admissible arrival can claim it (one is admitted while admissionW < enter + H + L) and no online visit's
+        // window contains it. The samples of one measurement have one sourceTs, so they leave together and none forgets another.
         dropSamples(s, x -> {
-            Stage1State.Measurement m = x.sourceTs == null ? null : s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
-            boolean claimed = (x.row != null && !x.row.get("attributedTo").isNull()) || (m != null && m.coverageVisit != null);
-            return !claimed && (x.sourceTs == null || x.sourceTs + tolE + H + L <= w);
+            if (x.sourceTs == null) return true;
+            if (x.sourceTs + tolE + H + L > w) return false;
+            if (plc != null) {
+                Stage1State.Measurement m = s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
+                JsonNode to = x.row == null ? null : x.row.get("attributedTo");
+                return (to == null || to.isNull() || s.expired.containsKey(VisitClaim.keyOf(to)))
+                    && (m == null || m.coverageVisit == null || s.expired.containsKey(m.coverageVisit));
+            }
+            for (VisitClaim v : online) if (x.sourceTs >= v.enter - tolE && (v.windowUpper(tolL) == null || x.sourceTs < v.windowUpper(tolL))) return false;
+            return true;
         });
         if (plc != null) prunePlc(s, w);
         pruneNumbers(s, w);
@@ -581,7 +606,7 @@ public final class Stage1 {
     private void pruneNumbers(Stage1State s, long w) {
         if (s.numbers.isEmpty()) return;
         long from = w - tolE - H - L;
-        for (VisitClaim v : plc == null ? VisitClaim.derive(s, controls.firstWins()) : plc.derive(s).visits) if (v.online()) from = Math.min(from, v.enter);
+        for (VisitClaim v : plc == null ? VisitClaim.derive(s, controls.firstWins()) : plc.derive(s).visits) if (v.online()) from = Math.min(from, v.enter - tolE);
         s.numbers.prune(from - (maxMissing + 1) * P, maxMissing, P);
     }
 
@@ -607,7 +632,13 @@ public final class Stage1 {
         Set<String> measured = new TreeSet<>();
         for (String k : keys) {
             Stage1State.Sample x = s.samples.get(k);
+            if (x.fixed) continue;
             SampleRow.Outcome o = classify(s, x, att, frame, occupants, view);
+            Stage1State.Sample counted = x.sourceTs == null || x.replay || o.state().equals(SampleRow.QUARANTINED) ? null : fixed(s, x);
+            if (counted != null) {   // S2: another delivery of an observation that an expired visit counts belongs where that one does
+                JsonNode to = counted.row.get("attributedTo");
+                o = new SampleRow.Outcome(counted.row.get("state").textValue(), counted.row.path("reason").textValue(), to.isNull() ? null : ((ObjectNode) to).deepCopy(), null);
+            }
             outcomes.put(k, o);
             if (x.sourceTs != null && !x.replay) {
                 String mk = measurementKey(x.device, x.metric, x.sourceTs);
@@ -626,6 +657,7 @@ public final class Stage1 {
             Stage1State.Measurement m = s.measurements.get(mk);
             String visit = null;
             boolean usable = false;
+            if (fixed(s, m) != null) continue;   // counted by an expired visit, and for no other
             for (String k : m.sampleKeys) {
                 Stage1State.Sample y = s.samples.get(k);
                 if (y.idConflict || y.replay) continue;
@@ -640,6 +672,16 @@ public final class Stage1 {
             c.row(WORK_RECORDS, v.visitRef, WorkRecord.build(this, v, w, view, observations(s, v.key)), s.workRecords);
         }
         if (scope == null) for (VisitClaim v : visits) if (v.online()) register(s, v, w);
+    }
+
+    /** The sample of a measurement that the work record of an expired visit counts (S3), or null. */
+    private static Stage1State.Sample fixed(Stage1State s, Stage1State.Measurement m) {
+        for (String k : m.sampleKeys) { Stage1State.Sample y = s.samples.get(k); if (y.fixed) return y; }
+        return null;
+    }
+    private static Stage1State.Sample fixed(Stage1State s, Stage1State.Sample x) {
+        Stage1State.Measurement m = s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
+        return m == null ? null : fixed(s, m);
     }
 
     /** P2: the same VisitId with another UnitId gives every identity sample of that visit's snapshots {@code conflict identity-conflict}

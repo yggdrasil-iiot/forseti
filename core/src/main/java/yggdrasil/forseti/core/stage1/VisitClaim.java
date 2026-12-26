@@ -19,7 +19,7 @@ final class VisitClaim {
     final String source, arrivalEventId, unitId, readPoint;
     final Long visitSeq;
     final long enter;
-    final Stage1State.Expired frozen;   // non-null: online state expired, kept as a window candidate only
+    final Stage1State.Expired frozen;   // non-null: online state expired, kept as a window candidate and for S7
     Long leave;
     boolean arrivalDeclared, inputConflict, correctionConflict, overlap;
     /** plc-stamped (P2): closed by a VisitId change instead of a VisitPresent=false; equipment or a later true disagree on a boundary. */
@@ -110,7 +110,6 @@ final class VisitClaim {
             if (!MODE.equals(x.visitRef().path("mode").asText())) continue;   // a plc-stamped visit's summary is PlcStamped's
             VisitClaim c = new VisitClaim(x.visitRef(), x.visitRef().get("source").asText(), x.visitRef().get("arrivalEventId").asText(), null, s.station, null, x.enter(), x);
             c.leave = x.leave();
-            c.attributionEnd = x.attributionEnd();
             visits.add(c);
         }
         decide(visits, firstWins);
@@ -119,24 +118,22 @@ final class VisitClaim {
 
     static void decide(List<VisitClaim> visits) { decide(visits, false); }
 
-    /** S7 overlap between visits with a valid arrival and a valid leave, then attributionEnd of each open visit (S4). Under the
+    /** S7 overlap between visits with a valid arrival and a valid leave (an expired one keeps its own state but still counts), then attributionEnd of each open visit (S4). Under the
      *  {@code first-wins} control only the overlapping visit whose arrival was delivered later is retracted. */
     static void decide(List<VisitClaim> visits, boolean firstWins) {
         List<VisitClaim> valid = new ArrayList<>();
-        for (VisitClaim v : visits) if (v.online() && !v.arrivalDeclared && !v.inputConflict && v.leave != null) valid.add(v);
-        for (int i = 0; i < valid.size(); i++) for (int j = i + 1; j < valid.size(); j++) {
+        for (VisitClaim v : visits) if (v.leave != null && (v.online() ? !v.arrivalDeclared && !v.inputConflict : v.frozen.validArrival() && !firstWins)) valid.add(v);
+        valid.sort(Comparator.comparing(v -> !v.online()));   // the online ones first: two expired visits change nothing
+        for (int i = 0; i < valid.size() && valid.get(i).online(); i++) for (int j = i + 1; j < valid.size(); j++) {
             VisitClaim a = valid.get(i), b = valid.get(j);
             if (!(a.readPoint.equals(b.readPoint) && a.enter < b.leave && b.enter < a.leave)) continue;
             if (!firstWins) { a.overlap = true; b.overlap = true; }
             else if (a.arrivalDelivery != b.arrivalDelivery) (a.arrivalDelivery > b.arrivalDelivery ? a : b).overlap = true;
             else (a.key.compareTo(b.key) > 0 ? a : b).overlap = true;
         }
-        for (VisitClaim v : visits) {
-            if (!v.online() || v.leave != null) continue;
-            Long next = null;
-            for (VisitClaim o : visits) if (o != v && !o.retracted() && o.enter > v.enter && (next == null || o.enter < next)) next = o.enter;
-            v.attributionEnd = next;
-        }
+        TreeSet<Long> enters = new TreeSet<>();
+        for (VisitClaim o : visits) if (!o.retracted()) enters.add(o.enter);
+        for (VisitClaim v : visits) if (v.leave == null) v.attributionEnd = enters.higher(v.enter);   // an expired open one too: its record stays, its window still ends
     }
 
     /** The distinct business contents of an identity's deliveries, by canonical text. */

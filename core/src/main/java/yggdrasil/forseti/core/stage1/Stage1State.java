@@ -30,8 +30,9 @@ import yggdrasil.forseti.core.segment.TrackedMap;
  *  <li>{@code deadlines}, the three revision chains (work records, samples, dispositions), {@code lastW1}, {@code admissionW},
  *      {@code progressCount} and the init evidence of the next first progress.</li></ul> */
 public final class Stage1State {
-    /** 2: sample numbers (S12) and the kept start witnesses (P4). A state of version 1 lacks both, so it is refused, not reinterpreted. */
-    public static final int VERSION = 2;
+    /** 2: sample numbers (S12) and the kept start witnesses (P4). 3: samples fixed by an expired visit, and whether its arrival was valid (S3).
+     *  A state of an earlier version lacks them, so it is refused, not reinterpreted. */
+    public static final int VERSION = 3;
     /** Segment kinds (see "Segments" below). */
     static final String HEAD = Segments.HEAD, DELIVERIES = "deliveries", ADMISSION = "admission", SESSIONS = "sessions", DEADLINES = "deadlines", EXPIRED = "expired", SAMPLES = "samples", MEASUREMENTS = "measurements", MESSAGES = "messages",
         SNAPSHOTS = "snapshots", NUMBERS = "numbers", QUARANTINED = "quarantined", REV_WORK_RECORDS = "rev.work-records", REV_SAMPLES = "rev.samples",
@@ -156,7 +157,7 @@ public final class Stage1State {
         String part() { return declaration == null ? "event" : "errorDeclaration"; }
     }
     /** A visit whose online state expired: what a later window needs, and the deadline the S3 test compares with. */
-    record Expired(ObjectNode visitRef, long enter, Long leave, Long attributionEnd, boolean retracted, long onlineExpiresAt) {}
+    record Expired(ObjectNode visitRef, long enter, Long leave, Long attributionEnd, boolean retracted, boolean validArrival, long onlineExpiresAt) {}
     /** One visit at the last committed progress: its valid leave (or null) and its {@code onlineExpiresAt}. */
     record Admitted(Long leave, long onlineExpiresAt) {}
 
@@ -172,6 +173,8 @@ public final class Stage1State {
         /** The sample number of its message, null for Q-wire v1. */
         Inputs.SampleNumber number;
         boolean idConflict;
+        /** Counted by the work record of a visit that has expired: the record stays (S3), so its row does too. */
+        boolean fixed;
         ObjectNode row;
         Sample(ObjectNode sampleId, String device, String metric, String memberKey, Long sourceTs, Long status, JsonNode value, JsonNode active,
                Inputs.Origin origin, String payloadDigest, String digestRule, boolean replay, Inputs.SampleNumber number) {
@@ -269,7 +272,7 @@ public final class Stage1State {
         Json.putSafe(e, "enter", v.enter());
         putLong(e, "leave", v.leave());
         putLong(e, "attributionEnd", v.attributionEnd());
-        e.put("retracted", v.retracted());
+        e.put("retracted", v.retracted()).put("validArrival", v.validArrival());
         Json.putSafe(e, "onlineExpiresAt", v.onlineExpiresAt());
         return e;
     }
@@ -288,7 +291,7 @@ public final class Stage1State {
         e.set("value", value(x.value));
         e.set("active", x.active);
         e.set("origin", origin(x.origin));
-        e.put("payloadDigest", x.payloadDigest).put("digestRule", x.digestRule).put("replay", x.replay).put("idConflict", x.idConflict);
+        e.put("payloadDigest", x.payloadDigest).put("digestRule", x.digestRule).put("replay", x.replay).put("idConflict", x.idConflict).put("fixed", x.fixed);
         e.set("row", x.row == null ? NullNode.getInstance() : x.row);
         putNumber(e, x.number);
         return e;
@@ -364,7 +367,7 @@ public final class Stage1State {
         n.get("expired").fields().forEachRemaining(e -> {
             JsonNode v = e.getValue();
             st.expired.put(e.getKey(), new Expired((ObjectNode) v.get("visitRef"), Json.safeLong(v.get("enter"), "enter", Json.ANY), getLong(v, "leave"),
-                getLong(v, "attributionEnd"), v.get("retracted").booleanValue(), Json.safeLong(v.get("onlineExpiresAt"), "onlineExpiresAt", Json.ANY)));
+                getLong(v, "attributionEnd"), v.get("retracted").booleanValue(), v.get("validArrival").booleanValue(), Json.safeLong(v.get("onlineExpiresAt"), "onlineExpiresAt", Json.ANY)));
         });
         n.get("admissionVisits").fields().forEachRemaining(e -> st.admissionVisits.put(e.getKey(),
             new Admitted(getLong(e.getValue(), "leave"), Json.safeLong(e.getValue().get("onlineExpiresAt"), "onlineExpiresAt", Json.ANY))));
@@ -374,6 +377,7 @@ public final class Stage1State {
                 getLong(v, "status"), unvalue(v.get("value")), v.get("active"), origin(v.get("origin")), Json.text(v, "payloadDigest"), Json.text(v, "digestRule"),
                 v.get("replay").booleanValue(), getNumber(v));
             x.idConflict = v.get("idConflict").booleanValue();
+            x.fixed = v.get("fixed").booleanValue();
             x.row = v.get("row").isNull() ? null : (ObjectNode) longs(v.get("row"));
             st.samples.put(e.getKey(), x);
         });
