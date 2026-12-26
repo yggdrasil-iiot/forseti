@@ -13,7 +13,7 @@ import pytest
 from forseti_oracle import canon, joining, stage1
 from forseti_oracle.inputs import MESSAGES, OCCUPANCY, SESSIONS
 
-from .driver import BIRTH, EDGE, L, NR1, ROOT, S1, SMOKE_DEFINITIONS, T, Driver, arrival, declared, departure
+from .driver import BIRTH, EDGE, H, L, NR1, ROOT, S1, SMOKE_DEFINITIONS, T, Driver, arrival, declared, departure
 
 CASES = json.loads((ROOT / "docs" / "contracts" / "upstream" / "q-wire-event-v2-cases.json").read_text(encoding="utf-8"))
 MESSAGE = {c["id"]: c for c in CASES["messages"]}
@@ -324,9 +324,141 @@ def test_an_expired_open_visit_takes_no_result_once_the_next_vehicle_is_there():
     assert verdict(table(d)["result:R-1"]) == ("one-result", "unattributed", "vehicle-mismatch", None)
 
 
+def done(t):
+    """When a record of ``t`` can no longer meet a visit that changes: tolE + H + L later."""
+    return t + 45_000 + H + L
+
+
+def test_an_expired_visit_still_takes_a_result_within_the_horizon_and_none_after_it():
+    d = driver()
+    d.input(OCCUPANCY, arrival("A", T, U1))
+    d.input(OCCUPANCY, departure("Ad", END, U1, S1, "A"))
+    d.cut(done(T + 5000) - 1)
+    d.input(MESSAGES, result(0))
+    d.cut(done(T + 5000))
+    d.input(MESSAGES, result(1, ResultId="R-2"))
+    d.cut(done(T + 5000))
+    rows = table(d)
+    assert verdict(rows["result:R-1"]) == ("one-result", "attributed", None, A)
+    assert "result:R-2" not in rows and rows["intake:1"]["conclusion"] == "late"
+
+
+def test_an_arrival_after_the_horizon_does_not_reach_a_result_that_is_settled():
+    d = driver()
+    d.input(MESSAGES, result(0))
+    d.cut(done(T + 5000))
+    before = table(d)
+    d.input(OCCUPANCY, arrival("A", T, U1))
+    d.cut(done(T + 5000))
+    assert table(d) == before and verdict(before["result:R-1"])[2] == "no-visit"
+
+
+def test_the_records_of_one_result_settle_together():
+    d = driver()
+    d.input(MESSAGES, result(0, IsPartial=True, Torque=10.0))
+    d.input(MESSAGES, result(1, T + 5000 + H))
+    d.cut(done(T + 5000))
+    d.input(MESSAGES, result(2, T + 5000 + H, IsPartial=True, Torque=20.0))
+    d.cut(done(T + 5000 + H))
+    assert len(table(d)["result:R-1"]["contents"]) == 3, "the final one was within its horizon, so the row was still open"
+    d.input(MESSAGES, result(3, T + 5000 + 2 * H, IsPartial=True, Torque=30.0))
+    d.cut(done(T + 5000 + H))
+    assert len(table(d)["result:R-1"]["contents"]) == 3 and table(d)["intake:3"]["conclusion"] == "late"
+
+
+def test_the_number_of_a_result_that_left_is_no_hole():
+    d = driver()
+    for v in (result(0, T, IsPartial=True, SequenceNumber="10"), result(1, T + 2000, ResultId="R-2", SequenceNumber="11"), result(2, T + 5000, SequenceNumber="13")):
+        d.input(MESSAGES, v)
+    d.cut(done(T + 2000))
+    assert table(d)["coverage:"]["sequenceGaps"] == [{"from": "12", "to": "12"}]
+    d.input(MESSAGES, result(3, T, ResultId="R-3", SequenceNumber="12"))
+    d.cut(done(T + 2000))
+    assert table(d)["coverage:"]["sequenceGaps"] == []
+
+
+@pytest.mark.parametrize("event, named", [(0, True), (305_000, True), (305_001, False)])
+def test_a_rejected_result_waits_for_the_visits_of_its_event_time(event, named):
+    at = T + 3_600_000
+    d = driver()
+    d.input(OCCUPANCY, arrival("A", at, U1))
+    d.input(OCCUPANCY, departure("Ad", at + 260_000, U1, S1, "A"))
+    d.input(MESSAGES, intake(0, "rejected", EventTime=at + event))
+    d.cut(done(T + 9999))
+    assert table(d)["intake:0"]["visits"] == ([A] if named else [])
+    d.input(OCCUPANCY, declared(arrival("A", at, U1), "urn:epcglobal:cbv:er:did_not_occur", at + 6000))
+    d.cut(done(T + 9999))
+    assert table(d)["intake:0"]["visits"] == []
+
+
+def test_a_record_of_a_visit_still_online_is_kept_and_its_copy_is_not_late():
+    d = driver()
+    d.input(OCCUPANCY, arrival("A", T, U1))
+    d.input(OCCUPANCY, departure("Ad", T + H, U1, S1, "A"))
+    d.input(MESSAGES, result(0))
+    d.cut(done(T + 5000))
+    before = table(d)
+    d.input(MESSAGES, result(0))
+    d.cut(T + 2 * H + L - 1)
+    assert table(d) == before
+    d.input(MESSAGES, result(1, T + 2 * H))
+    d.cut(T + 2 * H + L)
+    assert len(table(d)["result:R-1"]["contents"][0]["records"]) == 2, "the visit held the first one, so the result was still open"
+
+
+@pytest.mark.parametrize("told", [T + H, "abc"])
+def test_a_record_not_understood_has_no_event_time_and_a_rejected_one_is_late_by_the_later_time(told):
+    d = driver()
+    d.cut(done(T + 9999))
+    odd = intake(0, "rejected", EventTime=T)
+    for m in odd["members"]:
+        if m["metric"] == "Intake/Entry":
+            m["value"] = "not-in-this-version"
+        if m["metric"] == "Intake/EventTime":
+            m["value"], m["type"] = told, "String" if isinstance(told, str) else "Int64"
+    for v in (odd, intake(1, "rejected", EventTime=T + 9999), intake(2, "rejected", EventTime=T + 10_000)):
+        d.input(MESSAGES, v)
+    d.cut(done(T + 9999))
+    (stream,) = table(d)["coverage:"]["streams"]
+    assert stream["late"] == [{"from": 0, "to": 1}] and stream["notUnderstood"] == []
+    assert table(d)["intake:2"]["conclusion"] == "reported"
+
+
+def test_merged_cuts_are_one_moment_read_in_contract_order():
+    def through(closing):
+        d = driver()
+        d.cut(done(T + 5000))
+        for i, v in enumerate((result(7, ResultId="R-A"), result(7, ResultId="R-B"))):
+            d.input(MESSAGES, {**v, "seq": 9 - i})      # the later one comes first in contract order
+            d.cut(done(T + 5000))
+        r = d.stage.evaluate(d.delivered, lambda c, s: d.cuts[c][s]["admissionW"], {s: v["W1"] for s, v in d.cuts[-1].items()}, closing=closing)
+        (row,) = [b for k, b in r.joining_results.items() if json.loads(k)["kind"] == "intake"]
+        return row["resultId"]
+    assert through(lambda c, s: c) == "R-A"
+    assert through(lambda c, s: 2 if c == 1 else c) == "R-B"
+
+
+def test_a_late_record_changes_no_row_and_is_reported():
+    d = driver()
+    d.input(MESSAGES, result(0))
+    d.input(MESSAGES, result(3, ResultId="R-3"))
+    w = done(T + 10_000)
+    d.cut(w)
+    kept = table(d)["result:R-1"]
+    for v in (result(1, w, Torque=130.0), result(0, w, ResultId="R-9"), result(2, ResultId="R-2"), intake(4, "idle"), result(5, w, ResultId="R-5")):
+        d.input(MESSAGES, v)
+    d.cut(w)
+    rows = table(d)
+    assert rows["result:R-1"] == kept and "result:R-5" in rows and not {"result:R-2", "result:R-9", "intake:4"} & set(rows)
+    assert [(rows[f"intake:{i}"]["conclusion"], rows[f"intake:{i}"]["entry"]) for i in (0, 1, 2)] == [("late", "result")] * 3
+    assert (rows["intake:2"]["resultId"], rows["intake:2"]["eventTime"], rows["intake:2"]["visits"]) == ("R-2", T + 5000, [])
+    (stream,) = rows["coverage:"]["streams"]
+    assert stream["late"] == [{"from": 0, "to": 2}, {"from": 4, "to": 4}] and stream["missing"] == [] and stream["highest"] == 5
+
+
 def test_no_row_ever_says_that_every_result_arrived():
     rows = shown([intake(0, "opened"), result(1)])
-    assert set(rows["coverage:"]) == {"streams", "sequenceGaps"} and set(rows["coverage:"]["streams"][0]) == {"sampleStream", "highest", "missing", "conflicts", "notUnderstood"}
+    assert set(rows["coverage:"]) == {"streams", "sequenceGaps"} and set(rows["coverage:"]["streams"][0]) == {"sampleStream", "highest", "missing", "conflicts", "notUnderstood", "late"}
 
 
 def test_a_record_the_station_has_not_applied_is_judged_at_the_door_only():

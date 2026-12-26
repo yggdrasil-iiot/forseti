@@ -124,7 +124,7 @@ class RecordingCompareTest {
         assertEquals(va.size(), vb.size());
     }
 
-    /** Random joining records of two devices and random visits put into the smoke recordings: both write the same joining results at every
+    /** Random joining records of two devices, some of them two days old, and random visits put into the smoke recordings: both write the same joining results at every
      *  cut (rule sheet S13), in rows that keep the contract. The seeds reach every conclusion and every reason. */
     @ParameterizedTest @CsvSource({"smoke,1", "smoke,4", "smoke-plc,3"})
     void theJoiningResultsOfRandomRecordsAreTheOracles(String name, long seed) throws Exception {
@@ -192,12 +192,12 @@ class RecordingCompareTest {
                 for (String k : List.of("conclusion", "state", "reason", "entry")) if (b.path(k).isTextual()) seen.add(b.get(k).textValue());
                 if (b.path("visits").size() > 0) seen.add("visits");
                 if (b.path("sequenceGaps").size() > 0) seen.add("sequenceGaps");
-                for (JsonNode x : b.path("streams")) for (String k : List.of("missing", "conflicts", "notUnderstood")) if (x.get(k).size() > 0) seen.add(k);
+                for (JsonNode x : b.path("streams")) for (String k : List.of("missing", "conflicts", "notUnderstood", "late")) if (x.get(k).size() > 0) seen.add(k);
             }
         }
         assertTrue(rows > 100, "rows " + rows);
         Set<String> want = new TreeSet<>(Set.of("one-result", "final-used", "partials-kept", "result-conflict", "reported", "withdrawn", "attributed", "unattributed", "undecided", "simulated",
-            "no-vehicle", "no-visit", "opened", "lost", "rejected", "result-without-id", "visits", "sequenceGaps", "missing", "conflicts", "notUnderstood"));
+            "no-vehicle", "no-visit", "opened", "lost", "rejected", "result-without-id", "visits", "sequenceGaps", "missing", "conflicts", "notUnderstood", "late", "result"));
         if (name.equals("smoke")) want.addAll(Set.of("vehicle-mismatch", "outside-visit", "ambiguous"));
         if (seed == 1) want.add("visit-retracted");
         want.removeAll(seen);
@@ -215,7 +215,7 @@ class RecordingCompareTest {
             .put("group", second ? "plant2" : "plant").put("sampleStream", second ? "3f0c2a52-6d0e-4c55-9d0b-0a6f5f1c7a02" : "3f0c2a52-6d0e-4c55-9d0b-0a6f5f1c7a01").put("sampleSeq", r.nextInt(160));
         String kind = pick(r, List.of("joining-result", "joining-result", "joining-result", "joining-result", "intake-coverage", "not-known"));
         v.put("recordKind", kind);
-        long t = t0 + (r.nextInt(1100) - 100) * 1000L;
+        long t = t0 + (r.nextInt(1100) - 100) * 1000L - (v.get("sampleSeq").intValue() % 12 == 5 ? 2 * 86_400_000L : 0);   // some past the correction horizon
         com.fasterxml.jackson.databind.node.ArrayNode ms = v.putArray("members");
         if (kind.equals("joining-result")) {
             Map<String, Object> of = new LinkedHashMap<>();
@@ -231,6 +231,8 @@ class RecordingCompareTest {
         } else {
             String entry = pick(r, List.of("opened", "lost", "rejected", "rejected", "idle", "not-in-this-version"));
             member(ms, "Intake/Entry", "String", entry, t0);
+            if (entry.equals("not-in-this-version") && v.get("sampleSeq").intValue() % 3 > 0)   // nothing is read of it, whatever it says
+                if (v.get("sampleSeq").intValue() % 3 == 1) member(ms, "Intake/EventTime", "Int64", t0 + 3_600_000L, t0); else member(ms, "Intake/EventTime", "String", "abc", t0);
             if (entry.equals("opened")) member(ms, "Intake/ConfigSha256", "String", "a".repeat(64), t0);
             if (entry.equals("lost")) member(ms, "Intake/Reason", "String", "queue-overflow", t0);
             if (entry.equals("rejected")) {

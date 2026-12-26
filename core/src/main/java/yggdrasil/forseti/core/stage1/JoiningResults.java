@@ -14,8 +14,10 @@ import yggdrasil.forseti.core.input.Inputs;
  *  {@code kind}: a {@code result} per ResultId (E28's conclusion and the visit it belongs to), an {@code intake} per record that reports
  *  something about the intake, and one {@code coverage} per device with the numbers that are missing. No row says that every result
  *  arrived (E33). A record whose number carries two contents proves nothing (W23): its rows stay and lose it. The rows are a function of
- *  the set of records and visits, never of the order of arrival; no record is ever dropped from the state, since any later one may still
- *  conflict with it. */
+ *  the set of kept records and visits, never of the order of arrival. A record is kept until no visit that could hold its event time can
+ *  still come or change ({@link Stage1}) and no record that shares its number or its result is; then its result and intake rows stay as
+ *  they are and only its numbers are kept ({@link Numbers}). A record that comes after its time, or whose number or result has left, does
+ *  not touch those rows: it is reported as {@code late}. */
 final class JoiningResults {
     private JoiningResults() {}
 
@@ -46,6 +48,8 @@ final class JoiningResults {
             BigInteger v = new BigInteger(t);
             return v.signum() < 0 || v.compareTo(BigInteger.valueOf(Json.MAX_SAFE)) > 0 ? null : v.longValue();
         }
+        /** The later of the record's own time and the event time that ties it to visits (a rejected one has both): whether it is late and how long it stays go by it. */
+        long last() { Long t = happened(); return t == null ? time : Math.max(time, t); }
         BigInteger sequence() {
             String s = text(kind.equals(RESULT) ? SEQUENCE : "Intake/SequenceNumber");
             if (s == null || !DECIMAL.matcher(s).matches()) return null;
@@ -56,8 +60,130 @@ final class JoiningResults {
     /** What attribution reads of a visit: its window {@code [from, to)}, {@code to} null while unbounded. */
     record Visit(ObjectNode ref, String unitId, long from, Long to, boolean retracted) {
         boolean inside(long t) { return t >= from && (to == null || t < to); }
+        /** With both ends: what an intake row names, and what a record waits for. */
+        boolean touches(long t) { return t >= from && (to == null || t <= to); }
     }
     record Out(ObjectNode key, ObjectNode body) {}
+    /** A late record and the input that brought it; its row is written at the cut close. */
+    record Late(Joined record, ObjectNode cause, yggdrasil.forseti.core.journal.Envelope.Trigger trigger) {}
+
+    /** A set of numbers as disjoint, ascending, inclusive ranges. */
+    static final class NumberSet {
+        private static final BigInteger ONE = BigInteger.ONE;
+        private final TreeMap<BigInteger, BigInteger> ranges = new TreeMap<>();
+        boolean contains(long n) { return contains(BigInteger.valueOf(n)); }
+        private boolean contains(BigInteger n) { Map.Entry<BigInteger, BigInteger> e = ranges.floorEntry(n); return e != null && e.getValue().compareTo(n) >= 0; }
+        long highest() { return ranges.lastEntry().getValue().longValueExact(); }
+        NumberSet add(long n) { return add(BigInteger.valueOf(n)); }
+        NumberSet add(BigInteger n) { return add(n, n); }
+        NumberSet add(BigInteger from, BigInteger to) {
+            Map.Entry<BigInteger, BigInteger> e = ranges.floorEntry(from);
+            if (e != null && e.getValue().compareTo(from.subtract(ONE)) >= 0) from = e.getKey();
+            for (e = ranges.ceilingEntry(from); e != null && e.getKey().compareTo(to.add(ONE)) <= 0; e = ranges.ceilingEntry(from)) { to = to.max(e.getValue()); ranges.remove(e.getKey()); }
+            ranges.put(from, to);
+            return this;
+        }
+        NumberSet addAll(NumberSet other) { other.ranges.forEach(this::add); return this; }
+        void remove(long n) { if (contains(n)) { NumberSet less = minus(new NumberSet().add(n)); ranges.clear(); ranges.putAll(less.ranges); } }
+        /** The numbers of this set that are not in the other. */
+        NumberSet minus(NumberSet other) {
+            NumberSet m = new NumberSet();
+            ranges.forEach((from, to) -> {
+                BigInteger at = from;
+                Map.Entry<BigInteger, BigInteger> e = other.ranges.floorEntry(from);
+                if (e == null || e.getValue().compareTo(from) < 0) e = other.ranges.higherEntry(from);
+                for (; e != null && e.getKey().compareTo(to) <= 0; e = other.ranges.higherEntry(e.getKey())) {
+                    if (at.compareTo(e.getKey()) < 0) m.ranges.put(at, e.getKey().subtract(ONE));
+                    at = e.getValue().add(ONE);
+                }
+                if (at.compareTo(to) <= 0) m.ranges.put(at, to);
+            });
+            return m;
+        }
+        /** The numbers from 0 to the highest that are not in the set. */
+        NumberSet missing() { return new NumberSet().add(BigInteger.ZERO, ranges.lastEntry().getValue()).minus(this); }
+        ArrayNode toJson() {
+            ArrayNode a = Json.JSON.createArrayNode();
+            ranges.forEach((from, to) -> Json.putSafe(Json.putSafe(a.addObject(), "from", from.longValueExact()), "to", to.longValueExact()));
+            return a;
+        }
+        /** For numbers above the safe integers of JSON: as decimal digits. */
+        ArrayNode toText() {
+            ArrayNode a = Json.JSON.createArrayNode();
+            ranges.forEach((from, to) -> a.addObject().put("from", from.toString()).put("to", to.toString()));
+            return a;
+        }
+        static NumberSet fromJson(JsonNode a) {
+            NumberSet s = new NumberSet();
+            for (JsonNode r : a) s.ranges.put(end(r, "from"), end(r, "to"));
+            return s;
+        }
+        private static BigInteger end(JsonNode r, String name) {
+            return r.get(name).isTextual() ? new BigInteger(r.get(name).textValue()) : BigInteger.valueOf(Json.safeLong(r.get(name), name, Json.NON_NEGATIVE));
+        }
+    }
+    /** What stays of the records of one stream that are no longer kept: their numbers ({@code settled}), which of those had two contents or
+     *  were not understood, the numbers of the records that came late, and every {@code SequenceNumber} seen in them ({@code sequences}). */
+    static final class Numbers {
+        final String group, edge, device, stream;
+        final NumberSet settled, conflicts, unread, late, sequences;
+        Numbers(String group, String edge, String device, String stream, NumberSet settled, NumberSet conflicts, NumberSet unread, NumberSet late, NumberSet sequences) {
+            this.group = group; this.edge = edge; this.device = device; this.stream = stream;
+            this.settled = settled; this.conflicts = conflicts; this.unread = unread; this.late = late; this.sequences = sequences;
+        }
+        static Numbers of(Joined r) {
+            return new Numbers(r.group(), r.edge(), r.device(), r.stream(), new NumberSet(), new NumberSet(), new NumberSet(), new NumberSet(), new NumberSet());
+        }
+        List<String> source() { return List.of(group, edge, device); }
+        void late(Joined r) { late.add(r.seq()); saw(r); }
+        /** The records of one number that leave together. */
+        void settle(List<Joined> claims) {
+            long seq = claims.get(0).seq();
+            settled.add(seq);
+            if (claims.size() > 1) conflicts.add(seq);
+            else if (!claims.get(0).understood()) unread.add(seq);
+            else saw(claims.get(0));
+        }
+        private void saw(Joined r) { BigInteger s = r.metrics() == null ? null : r.sequence(); if (s != null) sequences.add(s); }
+    }
+    static String streamKey(Joined r) {
+        return VisitClaim.text(Json.object().put("group", r.group()).put("edge", r.edge()).put("device", r.device()).put("sampleStream", r.stream()));
+    }
+    static ObjectNode resultKey(Joined r) { return key("result", List.of(r.group(), r.edge(), r.device())).put("resultId", r.resultId()); }
+
+    /** Which records can go: those whose every companion is {@code done} too. Records of one number are companions, and so are those of one
+     *  result: a row loses all its records at once or none, so it stays as it is. */
+    static List<Joined> settled(Collection<Joined> records, java.util.function.Predicate<Joined> done) {
+        Map<Joined, Boolean> of = new IdentityHashMap<>();
+        boolean any = false;
+        for (Joined r : records) { boolean d = done.test(r); of.put(r, d); any |= d; }
+        if (!any) return List.of();
+        Map<List<Object>, List<Object>> parent = new HashMap<>();
+        for (Joined r : records) if (r.kind().equals(RESULT) && r.resultId() != null) {
+            List<Object> a = root(parent, number(r)), b = root(parent, List.of(r.group(), r.edge(), r.device(), r.resultId()));
+            if (!a.equals(b)) parent.put(a, b);
+        }
+        Set<List<Object>> open = new HashSet<>();
+        for (Joined r : records) if (!of.get(r)) open.add(root(parent, number(r)));
+        List<Joined> gone = new ArrayList<>();
+        for (Joined r : records) if (!open.contains(root(parent, number(r)))) gone.add(r);
+        return gone;
+    }
+    private static List<Object> number(Joined r) { return List.of(r.group(), r.edge(), r.device(), r.stream(), r.seq()); }
+    private static List<Object> root(Map<List<Object>, List<Object>> parent, List<Object> x) {
+        List<Object> top = x;
+        for (List<Object> p = parent.get(top); p != null; p = parent.get(top)) top = p;
+        while (!x.equals(top)) x = parent.put(x, top);
+        return top;
+    }
+
+    /** The row of a late record, null when it only has a number to report ({@code idle}, or not understood). */
+    static Out late(Joined r) {
+        if (r.metrics() == null) return null;
+        ObjectNode b = intake(r, List.of()).put("conclusion", "late");
+        if (r.kind().equals(RESULT) && r.resultId() != null) b.put("entry", "result");
+        return new Out(Json.putSafe(key("intake", List.of(r.group(), r.edge(), r.device())).put("sampleStream", r.stream()), "sampleSeq", r.seq()), b);
+    }
 
     /** The stored form of a record the door found sound or did not understand. */
     static Joined of(Inputs.InputRecord r) {
@@ -92,33 +218,48 @@ final class JoiningResults {
 
     // ===================================================================================================== the rows
 
-    /** Every row of the station. */
+    /** The records of each device, by stream and number. */
+    private static Map<List<String>, Map<String, TreeMap<Long, List<Joined>>>> byNumber(Collection<Joined> records) {
+        Map<List<String>, Map<String, TreeMap<Long, List<Joined>>>> devices = new LinkedHashMap<>();
+        for (Joined r : records) devices.computeIfAbsent(List.of(r.group(), r.edge(), r.device()), k -> new TreeMap<>())
+            .computeIfAbsent(r.stream(), k -> new TreeMap<>()).computeIfAbsent(r.seq(), k -> new ArrayList<>()).add(r);
+        return devices;
+    }
+
+    /** The result and intake rows the kept records make. */
     static List<Out> rows(Collection<Joined> records, List<Visit> visits) {
-        Map<List<String>, List<Joined>> devices = new LinkedHashMap<>();
-        for (Joined r : records) devices.computeIfAbsent(List.of(r.group(), r.edge(), r.device()), k -> new ArrayList<>()).add(r);
         Map<String, List<Visit>> byUnit = new HashMap<>();
         for (Visit v : visits) if (v.unitId() != null) byUnit.computeIfAbsent(v.unitId(), k -> new ArrayList<>()).add(v);
         List<Out> out = new ArrayList<>();
-        for (Map.Entry<List<String>, List<Joined>> d : devices.entrySet()) {
-            Map<String, TreeMap<Long, List<Joined>>> streams = new TreeMap<>();
-            for (Joined r : d.getValue()) streams.computeIfAbsent(r.stream(), k -> new TreeMap<>()).computeIfAbsent(r.seq(), k -> new ArrayList<>()).add(r);
+        byNumber(records).forEach((source, streams) -> {
             Map<String, List<Joined>> results = new LinkedHashMap<>();
-            List<Joined> live = new ArrayList<>();
             streams.forEach((stream, numbers) -> numbers.forEach((seq, claims) -> {   // one entry per content, so two entries are a conflict
                 boolean sound = claims.size() == 1, reports = false;
                 for (Joined r : claims) {
                     if (r.metrics() == null) continue;
-                    if (sound) live.add(r);
                     if (r.kind().equals(RESULT) && r.resultId() != null) {
                         List<Joined> l = results.computeIfAbsent(r.resultId(), k -> new ArrayList<>());
                         if (sound) l.add(r);
                     } else reports = true;
                 }
-                if (reports) out.add(new Out(Json.putSafe(key("intake", d.getKey()).put("sampleStream", stream), "sampleSeq", seq), intake(sound ? claims.get(0) : null, visits)));
+                if (reports) out.add(new Out(Json.putSafe(key("intake", source).put("sampleStream", stream), "sampleSeq", seq), intake(sound ? claims.get(0) : null, visits)));
             }));
-            results.forEach((id, l) -> out.add(new Out(key("result", d.getKey()).put("resultId", id), result(l, visits, byUnit))));
-            out.add(new Out(key("coverage", d.getKey()), coverage(streams, live)));
-        }
+            results.forEach((id, l) -> out.add(new Out(key("result", source).put("resultId", id), result(l, visits, byUnit))));
+        });
+        return out;
+    }
+
+    /** The coverage row of every device; {@code numbers}: what stays of the records no longer kept. */
+    static List<Out> coverage(Collection<Joined> records, Collection<Numbers> numbers) {
+        Map<List<String>, Map<String, TreeMap<Long, List<Joined>>>> devices = byNumber(records);
+        Map<List<String>, Map<String, Numbers>> past = new HashMap<>();
+        for (Numbers n : numbers) { past.computeIfAbsent(n.source(), k -> new HashMap<>()).put(n.stream, n); devices.computeIfAbsent(n.source(), k -> new TreeMap<>()); }
+        List<Out> out = new ArrayList<>();
+        devices.forEach((source, streams) -> {
+            List<Joined> live = new ArrayList<>();
+            streams.values().forEach(s -> s.values().forEach(claims -> { if (claims.size() == 1 && claims.get(0).metrics() != null) live.add(claims.get(0)); }));
+            out.add(new Out(key("coverage", source), coverage(streams, past.getOrDefault(source, Map.of()), live)));
+        });
         return out;
     }
 
@@ -217,31 +358,34 @@ final class JoiningResults {
         b.put("resultId", r == null ? null : r.text(result ? "ResultId" : "Intake/ResultId"));
         b.put("sequenceNumber", r == null ? null : r.text(result ? SEQUENCE : "Intake/SequenceNumber"));
         List<JsonNode> refs = new ArrayList<>();
-        if (t != null) for (Visit v : visits) if (!v.retracted() && (v.inside(t) || t.equals(v.to()))) refs.add(v.ref().deepCopy());
+        if (t != null) for (Visit v : visits) if (!v.retracted() && v.touches(t)) refs.add(v.ref().deepCopy());
         refs.sort(BY_BYTES);
         b.putArray("visits").addAll(refs);
         return b;
     }
 
     /** A hole in {@code sampleSeq} is a record that did not arrive; a hole in {@code SequenceNumber} between two results in event-time
-     *  order is only a hint (E29): a number that came late, a rejected one's and a counter that started again make none. */
-    private static ObjectNode coverage(Map<String, TreeMap<Long, List<Joined>>> streams, List<Joined> live) {
+     *  order is only a hint (E29): a number that came late, a rejected one's and a counter that started again make none. The results are
+     *  the kept ones; the numbers of the others still count as seen. */
+    private static ObjectNode coverage(Map<String, TreeMap<Long, List<Joined>>> streams, Map<String, Numbers> past, List<Joined> live) {
         ObjectNode b = Json.object();
         ArrayNode a = b.putArray("streams");
-        streams.forEach((stream, numbers) -> {
-            ObjectNode x = Json.putSafe(a.addObject().put("sampleStream", stream), "highest", numbers.lastKey());
-            Ranges missing = new Ranges(), conflicts = new Ranges(), unread = new Ranges();
-            long next = 0;
-            for (Map.Entry<Long, List<Joined>> e : numbers.entrySet()) {
-                long n = e.getKey();
-                if (n > next) missing.add(next, n - 1);
-                next = n + 1;
-                if (e.getValue().size() > 1) conflicts.add(n, n);
-                else if (!e.getValue().get(0).understood()) unread.add(n, n);
+        TreeSet<String> all = new TreeSet<>(streams.keySet());
+        all.addAll(past.keySet());
+        for (String stream : all) {
+            NumberSet seen = new NumberSet(), conflicts = new NumberSet(), unread = new NumberSet(), late = new NumberSet();
+            Numbers p = past.get(stream);
+            if (p != null) { seen.addAll(p.settled).addAll(p.late); conflicts.addAll(p.conflicts); unread.addAll(p.unread); late = p.late; }
+            for (Map.Entry<Long, List<Joined>> e : streams.getOrDefault(stream, new TreeMap<>()).entrySet()) {
+                seen.add(e.getKey());
+                if (e.getValue().size() > 1) conflicts.add(e.getKey());
+                else if (!e.getValue().get(0).understood()) unread.add(e.getKey());
             }
-            x.set("missing", missing.json); x.set("conflicts", conflicts.json); x.set("notUnderstood", unread.json);
-        });
-        TreeSet<BigInteger> have = new TreeSet<>();
+            ObjectNode x = Json.putSafe(a.addObject().put("sampleStream", stream), "highest", seen.highest());
+            x.set("missing", seen.missing().toJson()); x.set("conflicts", conflicts.toJson()); x.set("notUnderstood", unread.toJson()); x.set("late", late.toJson());
+        }
+        NumberSet have = new NumberSet(), jumps = new NumberSet();
+        for (Numbers p : past.values()) have.addAll(p.sequences);
         TreeMap<Long, TreeSet<BigInteger>> points = new TreeMap<>();
         for (Joined r : live) {
             BigInteger s = r.sequence();
@@ -249,36 +393,12 @@ final class JoiningResults {
             have.add(s);
             if (r.happened() != null) points.computeIfAbsent(r.happened(), k -> new TreeSet<>()).add(s);
         }
-        // the open intervals between neighbours in time, by their lower end; their union less the numbers there is what is missing
-        TreeMap<BigInteger, BigInteger> jumps = new TreeMap<>();
         BigInteger last = null;
         for (TreeSet<BigInteger> at : points.values()) for (BigInteger s : at) {
-            if (last != null && s.subtract(last).compareTo(BigInteger.ONE) > 0) jumps.merge(last, s, BigInteger::max);
+            if (last != null && s.subtract(last).compareTo(BigInteger.ONE) > 0) jumps.add(last.add(BigInteger.ONE), s.subtract(BigInteger.ONE));
             last = s;
         }
-        ArrayNode gaps = b.putArray("sequenceGaps");
-        BigInteger reached = null;
-        for (Map.Entry<BigInteger, BigInteger> j : jumps.entrySet()) {
-            BigInteger lo = reached == null ? j.getKey() : reached.max(j.getKey()), hi = j.getValue();
-            // both ends are numbers received, so are lo and hi: every hole lies between two neighbours of have
-            while (lo.compareTo(hi) < 0) {
-                BigInteger up = have.higher(lo);
-                if (up.subtract(lo).compareTo(BigInteger.ONE) > 0) gaps.addObject().put("from", lo.add(BigInteger.ONE).toString()).put("to", up.subtract(BigInteger.ONE).toString());
-                lo = up;
-            }
-            reached = reached == null ? hi : reached.max(hi);
-        }
+        b.set("sequenceGaps", jumps.minus(have).toText());
         return b;
-    }
-
-    /** Ascending numbers and ranges as disjoint, inclusive {@code {from, to}}. */
-    private static final class Ranges {
-        final ArrayNode json = Json.JSON.createArrayNode();
-        private long to = Long.MIN_VALUE;
-        void add(long from, long upTo) {
-            if (!json.isEmpty() && from == to + 1) Json.putSafe((ObjectNode) json.get(json.size() - 1), "to", upTo);
-            else Json.putSafe(Json.putSafe(json.addObject(), "from", from), "to", upTo);
-            to = upTo;
-        }
     }
 }

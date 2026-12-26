@@ -624,10 +624,12 @@ class Stage1:
 
     # -- the evaluation ------------------------------------------------------------------------------------------------------
 
-    def evaluate(self, deliveries: list[Delivery], admission, w1: dict, unapplied=lambda d: False, only: str | None = None) -> Result:
+    def evaluate(self, deliveries: list[Delivery], admission, w1: dict, unapplied=lambda d: False, only: str | None = None,
+                 closing=lambda cut, station: cut) -> Result:
         """``admission(cut, station)``: the ``admissionW`` the cut log records for that station at that cut (None before the first
         progress); ``w1``: station -> the ``W1`` of the evaluated cut; ``unapplied(d)``: whether the station of a joining record, judged
-        at the door already, has not applied it yet; ``only``: just that station's rows."""
+        at the door already, has not applied it yet; ``only``: just that station's rows; ``closing(cut, station)``: the cut whose progress
+        applied what that cut brought the station (a later one when it was merged)."""
         joined: dict[str, list] = {s: [] for s in self.rs.stations}
         order = sorted(deliveries, key=contract_key)
         disps: list[Disposition] = []
@@ -676,7 +678,7 @@ class Stage1:
                 if m.record_kind is not None or m.device in self.joining:
                     disps.append(self._joining(d, m, ident))
                     if disps[-1].reason in ("outside-sample-rules", "not-understood") and not unapplied(d):
-                        joined[self.station_of(m.device)].append((r.value, disps[-1].reason == "outside-sample-rules"))
+                        joined[self.station_of(m.device)].append((d, disps[-1].reason == "outside-sample-rules"))
                     continue
                 if not self.known_device(m.device):
                     disps.append(Disposition(d, MESSAGES, ident, "message", "rejected", "unknown-device", _refs(d)))
@@ -794,6 +796,7 @@ class Stage1:
         rows: dict[str, dict] = {}
         digests: dict[str, str] = {}
         visits_out: dict[str, list] = {}
+        lives_of: dict[str, list] = {}
         counted: dict[str, dict] = {}
         for station in self.rs.stations if only is None else [only]:
             W = w1.get(station)
@@ -824,6 +827,7 @@ class Stage1:
             dev_sessions = known(None, W)
             occ_visits = visits_of(station, occ[station], self.rs.occupancy, W)
             held: dict[str, tuple] = {}
+            lives = []
             if self.mode != "plc-stamped":
                 moments = [(c, admission(c, station)) for c in sorted({d.cut for d in deliveries})]
                 lives = [(v, self._lives(v, occ[station], moments)) for v in occ_visits]
@@ -886,11 +890,27 @@ class Stage1:
                 body = self.work_record_body(v, by_candidate.get(id(v), []), dev_sessions if v.then is None else v.then, W)
                 work[key_text(v.ref)] = body
             visits_out[station] = vs
+            lives_of[station] = lives
         joining_rows = {}
         for station, records in joined.items():
-            if station not in visits_out:
+            if only is not None or not records:
                 continue
-            joining_rows.update(joining.rows(records, visits_out[station], self.tolE, self.tolL))
+
+            def at(cut, w, station=station):
+                now = cut is None
+                seen = visits_out[station] if now else self._before(station, (cut, w), deliveries, admission).visits[station]
+                if self.mode == "plc-stamped":
+                    return seen, [v.window(self.tolE, self.tolL) for v in seen if v.fixed is None]
+                # an open visit expires before a record it holds is past its time, as in _final
+                lives = [(v, self._lives(v, occ[station], [(INF, w)])) for v in seen] if now else lives_of[station]
+                return seen, [(v.enter - self.tolE, leave + self.tolL) for v, (closed, _) in lives for leave, c in closed if c == (INF if now else cut)]
+            # one progress is one moment, named by the first cut it closes: what merged cuts brought is read together, in contract order
+            first: dict = {}
+            for c in sorted({d.cut for d in deliveries}):
+                first.setdefault(closing(c, station), c)
+            moments = [(c, admission(c, station)) for c in sorted(first.values())] + [(None, w1.get(station))]
+            read = sorted(((first[closing(d.cut, station)], contract_key(d)[1:], d.read.value, u) for d, u in records), key=lambda x: x[:2])
+            joining_rows.update(joining.rows_through([(c, v, u) for c, _, v, u in read], moments, at, visits_out[station], self.tolE, self.tolL, self.tolE + self.H + self.L))
         return Result(work, rows, disps, visits_out, quarantine, digests, counted, joining_rows)
 
     def of_joining_device(self, d: Delivery) -> bool:

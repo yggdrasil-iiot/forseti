@@ -24,7 +24,7 @@ forseti에는 공장(plant)으로 나가는 쓰기 경로가 없다. yggdrasil �
 - `oracle/`: 매 컷마다 sort-and-sweep 방식으로 모든 활성 행(live row)을 처음부터 다시 계산하는 독립된 Python 오라클. Java 모듈과 코드를 전혀 공유하지 않으며, 둘은 JCS 벡터 파일, 레코딩, 컷 로그, 릴리스 바이트, 저널 파일에서만 만난다.
 - `gate/`: 어설션 매니페스트 `core-assertions.json`(어설션 82개), 샤드 계획 `core-shards.json`, 네거티브 컨트롤(negative control) 계획 `core-negative-controls.json`. Flink 엔진용으로 `flink-assertions.json`(어설션 67개), `flink-shards.json`, `flink-negative-controls.json`, 요구사항 매니페스트 `flink-requirements.json`이 있다.
 - `fixtures/`: 레지스트리 픽스처, 시나리오 파일과 잠금 파일, 커밋된 smoke 레코딩 3개, 라이브 루프 시나리오(`live-scenarios/`)와 커밋된 라이브 레코딩(`live-recordings/`).
-- `vectors/jcs-vectors.json`: 두 테스트 스위트가 모두 실행하는 정규 형식(canonical-form) 벡터. `schemas/`: 점유 및 이상(incident) 스키마, 리니지 facet 스키마, 출력 저널의 ODCS 데이터 계약(`forseti-journals-1.2.0.odcs.json`).
+- `vectors/jcs-vectors.json`: 두 테스트 스위트가 모두 실행하는 정규 형식(canonical-form) 벡터. `schemas/`: 점유 및 이상(incident) 스키마, 리니지 facet 스키마, 출력 저널의 ODCS 데이터 계약(`forseti-journals-1.3.0.odcs.json`).
 - `scripts/`: `gate-then-promote.sh`, `check-control-report.py`, `check-ascii-names.sh`, `check-dependency-closure.sh`. `prepare-signed-live-fixtures.sh`는 종료 시 삭제되는 일회용 Bifrost 키로 서명한 라이브 레시피 픽스처를 발행하고, `check-signed-live-fixtures.sh`는 Muninn이 서명된 입력을 받아들이고 서명되지 않았거나 변조된 입력을 거부하는지 오프라인으로 검증하며, `build-live-jars.sh`는 잠금 파일에 적힌 jar를 빌드한다. `check-lineage.py`는 파일만 읽어 판정에서 실행, 설비 정의, 매핑 릴리스, 원천 토픽 구간까지 연결이 이어지는지 확인한다.
 - `docs/CORE-GATE.md`: 어설션 표, 시나리오, 형식, 컨트롤. `docs/FLINK-GATE.md`: Flink 리플레이 게이트, 샤드와 컨트롤, `forseti requirements`, 결정성(determinism) 검증. `docs/ENGINE-ASSUMPTIONS.md`: 어댑터가 전제하는 엔진 동작과 이를 확인하는 테스트. `docs/LIVE-LOOP.md`: 라이브 루프, 스택, 주기, 설정. `docs/superpowers/`: 설계 명세와 딜리버리 계획.
 
