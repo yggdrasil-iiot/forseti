@@ -108,7 +108,7 @@ final class VisitClaim {
         for (Map.Entry<String, Stage1State.Expired> e : s.expired.entrySet()) {
             Stage1State.Expired x = e.getValue();
             if (!MODE.equals(x.visitRef().path("mode").asText())) continue;   // a plc-stamped visit's summary is PlcStamped's
-            VisitClaim c = new VisitClaim(x.visitRef(), x.visitRef().get("source").asText(), x.visitRef().get("arrivalEventId").asText(), null, s.station, null, x.enter(), x);
+            VisitClaim c = new VisitClaim(x.visitRef(), x.visitRef().get("source").asText(), x.visitRef().get("arrivalEventId").asText(), x.unitId(), s.station, null, x.enter(), x);
             c.leave = x.leave();
             visits.add(c);
         }

@@ -61,7 +61,8 @@ class JoiningDevicesTest {
     static InputParser.Read read(String topic, JsonNode v) { return InputParser.read(new Inputs.Origin(topic, 0, 0), null, Canonical.bytes(v)); }
     static Routing.Rejected judged(Routing r, String topic, JsonNode v) {
         Routing.Rejected x = assertInstanceOf(Routing.Rejected.class, r.route(read(topic, v)));
-        assertNull(x.numberStation(), "no station counts its number");
+        boolean stored = topic.equals(InputParser.MESSAGES) && Set.of("outside-sample-rules", "not-understood").contains(x.body().reason().wire());
+        assertEquals(stored ? S1 : null, x.numberStation(), "its station gets a sound record, for the joining results");
         return x;
     }
     static Routing.Rejected judged(JsonNode v) { return judged(new Routing(RULES, devices(DEVICE, TEXT)), InputParser.MESSAGES, v); }
@@ -106,7 +107,7 @@ class JoiningDevicesTest {
         assertEquals("outside-sample-rules", judged(new Routing(RULES, devices(DEVICE, TEXT)), InputParser.SESSIONS, down).body().reason().wire());
     }
 
-    @ParameterizedTest @CsvSource({"Torque,\"120.5\"", "IsPartial,0", "ResultEvaluation,1.5", "ResultId,7"})
+    @ParameterizedTest @CsvSource({"Torque,\"120.5\"", "IsPartial,0", "ResultEvaluation,1.5", "ResultEvaluation,2147483648", "ResultId,7"})
     void aValueThatDoesNotFitItsTypeIsRefused(String metric, String bad) {
         ObjectNode v = record(wire("result-complete"));
         for (JsonNode m : v.get("members")) if (m.get("metric").textValue().equals(metric)) ((ObjectNode) m).set("value", Json.read(bad.getBytes(StandardCharsets.UTF_8)));
@@ -115,11 +116,13 @@ class JoiningDevicesTest {
 
     @Test void anUnusableDefinitionStopsTheRun() {
         assertSame(JoiningDevices.NONE, JoiningDevices.of(null, RULES));
+        assertDoesNotThrow(() -> devices(DEVICE, TEXT));
         assertThrows(IllegalArgumentException.class, () -> JoiningDevices.of(Json.object().put(DEVICE, TEXT + " "), RULES), "another text");
         assertThrows(IllegalArgumentException.class, () -> JoiningDevices.of(Json.object().put("elsewhere", TEXT), RULES), "no pin");
         assertThrows(IllegalArgumentException.class, () -> JoiningDevices.of(Json.JSON.createArrayNode(), RULES));
         assertThrows(IllegalArgumentException.class, () -> devices(NR1, TEXT), "a sample device");
-        for (String bad : List.of(TEXT.replace("Torque", "Intake/Torque"), TEXT.replace("\"IsPartial\"", "\"Partial\""), "{}"))
+        assertThrows(IllegalArgumentException.class, () -> devices("synthetic-site:line2", TEXT), "under no station");
+        for (String bad : List.of(TEXT.replace("\"VehicleId\",\"type\":\"String\"", "\"VehicleId\",\"type\":\"Int32\""), TEXT.replace("Torque", "Intake/Torque"), TEXT.replace("\"IsPartial\"", "\"Partial\""), "{}"))
             assertThrows(IllegalArgumentException.class, () -> devices(DEVICE, bad), bad);
     }
 }

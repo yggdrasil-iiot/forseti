@@ -19,7 +19,7 @@ from pathlib import Path
 from forseti_oracle import canon
 
 MAX_SAFE = 9007199254740991
-JOURNAL_TOPICS = ("forseti.work-records", "forseti.samples", "forseti.affected", "forseti.affected-sets")
+JOURNAL_TOPICS = ("forseti.work-records", "forseti.samples", "forseti.affected", "forseti.affected-sets", "forseti.joining-results")
 LEDGERS = ("forseti.dispositions-stage1", "forseti.dispositions-stage2")
 
 

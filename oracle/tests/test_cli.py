@@ -136,7 +136,7 @@ def test_all_writes_every_cut_of_the_cut_log(tmp_path):
     assert out.startswith("cuts 3, rows ")
     names = sorted(p.name for p in (tmp_path / "out" / "cut-3").iterdir())
     assert names == ["dispositions-stage1.json", "dispositions-stage2.json", "forseti.affected-sets.json", "forseti.affected.json",
-                     "forseti.samples.json", "forseti.work-records.json"]
+                     "forseti.joining-results.json", "forseti.samples.json", "forseti.work-records.json"]
     folded = fold_cuts(tmp_path / "out", [1, 2, 3])
     (v,) = folded[3]["forseti.work-records"].values()
     assert v["body"]["status"] == "provisional" and len(v["bodyDigest"]) == 64

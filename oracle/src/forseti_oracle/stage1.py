@@ -24,7 +24,7 @@ from forseti_oracle import canon, inputs, joining
 from forseti_oracle.inputs import MESSAGES, OCCUPANCY, SESSIONS
 from forseti_oracle.rules import ACTIVITY, IDENTITY_PRESENT, IDENTITY_UNIT, IDENTITY_VISIT, MEASUREMENT, RuleSet, station_of
 
-WORK_RECORDS, SAMPLES = "forseti.work-records", "forseti.samples"
+WORK_RECORDS, SAMPLES, JOINING_RESULTS = "forseti.work-records", "forseti.samples", "forseti.joining-results"
 KIND_RANK = {SESSIONS: 0, OCCUPANCY: 1, MESSAGES: 2}
 INF = math.inf
 
@@ -571,6 +571,7 @@ class Result:
     quarantine: list                # Delivery of conflicting inputs
     sample_digests: dict = field(default_factory=dict)   # key JSON -> bodyDigest of the sample row (see row_digest)
     counted: dict = field(default_factory=dict)          # visit key JSON -> the samples its work record counts (occupancy-join)
+    joining_results: dict = field(default_factory=dict)  # key JSON -> body (S13)
 
 
 class Stage1:
@@ -592,7 +593,7 @@ class Stage1:
         self.namespace = a["identity"].get("namespace")
         self.by_metric = {(m.equipment_path, m.metric): m for m in rs.members.values()}
         self.catalog = {m.equipment_path for m in rs.members.values()}
-        self.joining = joining.definitions_of(joining_definitions, self.definitions, self.catalog)
+        self.joining = joining.definitions_of(joining_definitions, self.definitions, self.catalog, self.station_of)
         self.identity_entries = {e["equipmentPath"]: e for e in a["identity"].get("members", [])}
         self._expiries: dict = {}     # (station, first cut after an expiry) -> (what was delivered before it, Result); see _before
 
@@ -623,9 +624,11 @@ class Stage1:
 
     # -- the evaluation ------------------------------------------------------------------------------------------------------
 
-    def evaluate(self, deliveries: list[Delivery], admission, w1: dict, only: str | None = None) -> Result:
+    def evaluate(self, deliveries: list[Delivery], admission, w1: dict, unapplied=lambda d: False, only: str | None = None) -> Result:
         """``admission(cut, station)``: the ``admissionW`` the cut log records for that station at that cut (None before the first
-        progress); ``w1``: station -> the ``W1`` of the evaluated cut; ``only``: just that station's rows."""
+        progress); ``w1``: station -> the ``W1`` of the evaluated cut; ``unapplied(d)``: whether the station of a joining record, judged
+        at the door already, has not applied it yet; ``only``: just that station's rows."""
+        joined: dict[str, list] = {s: [] for s in self.rs.stations}
         order = sorted(deliveries, key=contract_key)
         disps: list[Disposition] = []
         quarantine: list[Delivery] = []
@@ -672,6 +675,8 @@ class Stage1:
                 m = r.parsed
                 if m.record_kind is not None or m.device in self.joining:
                     disps.append(self._joining(d, m, ident))
+                    if disps[-1].reason in ("outside-sample-rules", "not-understood") and not unapplied(d):
+                        joined[self.station_of(m.device)].append((r.value, disps[-1].reason == "outside-sample-rules"))
                     continue
                 if not self.known_device(m.device):
                     disps.append(Disposition(d, MESSAGES, ident, "message", "rejected", "unknown-device", _refs(d)))
@@ -881,14 +886,19 @@ class Stage1:
                 body = self.work_record_body(v, by_candidate.get(id(v), []), dev_sessions if v.then is None else v.then, W)
                 work[key_text(v.ref)] = body
             visits_out[station] = vs
-        return Result(work, rows, disps, visits_out, quarantine, digests, counted)
+        joining_rows = {}
+        for station, records in joined.items():
+            if station not in visits_out:
+                continue
+            joining_rows.update(joining.rows(records, visits_out[station], self.tolE, self.tolL))
+        return Result(work, rows, disps, visits_out, quarantine, digests, counted, joining_rows)
 
     def of_joining_device(self, d: Delivery) -> bool:
         """Whether the reject collector judges ``d`` because its device sends joining records; a starved station never holds it back."""
         return d.topic in (MESSAGES, SESSIONS) and d.read.parsed is not None and d.read.parsed.device in self.joining
 
     def _joining(self, d: Delivery, m: inputs.Message, ident: dict) -> Disposition:
-        """A joining record is judged by itself and leaves: no sample, no number (S12), no event time, no session."""
+        """The door's judgement of a joining record: no sample, no number (S12), no event time, no session; S13 reads the sound ones."""
         refs = {}
         if m.device not in self.joining:
             reason = "unknown-device"

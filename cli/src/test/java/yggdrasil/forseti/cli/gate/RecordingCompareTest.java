@@ -12,7 +12,10 @@ import java.util.*;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import yggdrasil.forseti.cli.Main;
+import yggdrasil.forseti.cli.harness.JournalContract;
 import yggdrasil.forseti.core.Json;
 import yggdrasil.forseti.core.canon.Canonical;
 import yggdrasil.forseti.core.input.*;
@@ -119,6 +122,152 @@ class RecordingCompareTest {
         List<String> va = verdicts(a), vb = verdicts(b);
         for (int i = 0; i < Math.min(va.size(), vb.size()); i++) assertEquals(va.get(i), vb.get(i));
         assertEquals(va.size(), vb.size());
+    }
+
+    /** Random joining records of two devices and random visits put into the smoke recordings: both write the same joining results at every
+     *  cut (rule sheet S13), in rows that keep the contract. The seeds reach every conclusion and every reason. */
+    @ParameterizedTest @CsvSource({"smoke,1", "smoke,4", "smoke-plc,3"})
+    void theJoiningResultsOfRandomRecordsAreTheOracles(String name, long seed) throws Exception {
+        Random r = new Random(seed);
+        List<String> devices = List.of("synthetic-site:line2:station1:joining1", "synthetic-site:line2:station2:joining1");
+        List<String> units = List.of("UNIT0000000000001", "UNIT0000000000002", "UNIT0000000000003", "UNIT0000000000004");
+        Path rec = tmp.resolve("random"), out = tmp.resolve("random-out"), plain = ROOT.resolve("fixtures/recordings").resolve(name);
+        try (Stream<Path> s = Files.walk(plain)) {
+            for (Path f : s.toList()) { Path to = rec.resolve(plain.relativize(f).toString()); if (Files.isDirectory(f)) Files.createDirectories(to); else Files.copy(f, to); }
+        }
+        String text = Json.read(ROOT.resolve("docs/contracts/upstream/q-wire-event-v2-cases.json")).get("governed_definition").textValue();
+        ObjectNode manifest = (ObjectNode) Json.read(rec.resolve("manifest.json"));
+        for (String d : devices) {
+            ((ObjectNode) manifest.get("definitions")).putObject(d).put("templateRef", "Test-JoiningResult").put("version", "1.0.0").put("sha256", Canonical.digestOf(text.getBytes(StandardCharsets.UTF_8)));
+            manifest.withObject("/joiningDefinitions").put(d, text);
+        }
+        int batches = manifest.get("batches").size();
+        long t0 = 1794183000000L;
+        List<List<String>> messages = new ArrayList<>(), occupancy = new ArrayList<>();
+        List<ObjectNode> arrivals = new ArrayList<>();
+        for (int b = 0; b < batches; b++) {
+            List<String> m = new ArrayList<>(), o = new ArrayList<>();
+            messages.add(m); occupancy.add(o);
+            for (int i = 0; i < 400 / batches + 1; i++) { String d = pick(r, devices); m.add(line(d, joiningRecord(r, d, text, units, t0))); }
+            for (int i = r.nextInt(5); name.equals("smoke") && i > 0; i--) {
+                String station = "synthetic-site:line2:station" + (1 + r.nextInt(5) / 4);
+                ObjectNode e;
+                if (arrivals.isEmpty() || r.nextInt(2) == 0) {
+                    e = Json.object().put("eventId", "r-" + arrivals.size()).put("eventTime", t0 + r.nextInt(900) * 1000L).put("recordTime", t0 + 1_000_000L).put("unitId", units.get(r.nextInt(4)))
+                        .put("action", "OBSERVE").put("bizStep", "urn:epcglobal:cbv:bizstep:arriving").put("readPoint", station).put("visitSeq", 1).put("source", "mes-line2");
+                    arrivals.add(e);
+                } else {
+                    ObjectNode of = arrivals.get(r.nextInt(arrivals.size()));
+                    e = of.deepCopy();
+                    if (r.nextInt(3) == 0) {
+                        ObjectNode x = e.putObject("errorDeclaration").put("declarationTime", t0 + 2_000_000L).put("reason", "urn:epcglobal:cbv:er:did_not_occur");
+                        x.putArray("correctiveEventIDs");
+                        e.put("recordTime", t0 + 2_000_100L);
+                    } else {
+                        e.put("eventId", "d-" + b + "-" + i).put("eventTime", of.get("eventTime").longValue() + 1000L * (1 + r.nextInt(200))).put("bizStep", "urn:epcglobal:cbv:bizstep:departing")
+                            .put("arrivalEventId", of.get("eventId").textValue());
+                    }
+                }
+                if (e.get("readPoint").textValue().endsWith("station1")) o.add(line(e.get("readPoint").textValue(), e));
+            }
+        }
+        Json.write(rec.resolve("manifest.json"), manifest);
+        spread(rec, "ot.messages", 1, messages);
+        spread(rec, "mfg.occupancy", 0, occupancy);
+
+        Ran ran = forseti("recordings", "compare", rec.toString(), "--registry", ROOT.resolve("fixtures/registry").toString(), "--python", PYTHON, "--out", out.toString());
+        assertEquals(0, ran.exit(), ran.out() + ran.err());
+        JsonNode rep = Json.read(out.resolve(RecordingCompare.REPORT));
+        assertEquals("equal", rep.path("outcome").asText());
+        assertEquals(0, rep.path("findings").size(), ran.out());
+        // an unpacked build has no artifact digest; every other field keeps the contract
+        assertEquals(List.of(), JournalContract.builtIn().problems(out.resolve("core"), Integer.MAX_VALUE).stream().filter(x -> !x.contains("artifactSha256")).limit(5).toList());
+        int rows = 0;
+        Set<String> seen = new TreeSet<>();
+        try (Stream<Path> s = Files.list(out.resolve("core/journals/forseti.joining-results"))) {
+            for (Path f : s.toList()) for (String l : Files.readAllLines(f, StandardCharsets.UTF_8)) {
+                JsonNode b = Json.read(l.getBytes(StandardCharsets.UTF_8)).path("value").path("body");
+                if (b.isMissingNode()) continue;
+                rows++;
+                for (String k : List.of("conclusion", "state", "reason", "entry")) if (b.path(k).isTextual()) seen.add(b.get(k).textValue());
+                if (b.path("visits").size() > 0) seen.add("visits");
+                if (b.path("sequenceGaps").size() > 0) seen.add("sequenceGaps");
+                for (JsonNode x : b.path("streams")) for (String k : List.of("missing", "conflicts", "notUnderstood")) if (x.get(k).size() > 0) seen.add(k);
+            }
+        }
+        assertTrue(rows > 100, "rows " + rows);
+        Set<String> want = new TreeSet<>(Set.of("one-result", "final-used", "partials-kept", "result-conflict", "reported", "withdrawn", "attributed", "unattributed", "undecided", "simulated",
+            "no-vehicle", "no-visit", "opened", "lost", "rejected", "result-without-id", "visits", "sequenceGaps", "missing", "conflicts", "notUnderstood"));
+        if (name.equals("smoke")) want.addAll(Set.of("vehicle-mismatch", "outside-visit", "ambiguous"));
+        if (seed == 1) want.add("visit-retracted");
+        want.removeAll(seen);
+        assertEquals(Set.of(), want, "never reached");
+    }
+
+    private static String line(String key, ObjectNode v) { return "{\"offset\":0,\"timestamp\":null,\"key\":\"" + key + "\",\"headers\":{},\"value\":" + v + "}"; }
+
+    private static <X> X pick(Random r, List<X> l) { return l.get(r.nextInt(l.size())); }
+
+    private static ObjectNode joiningRecord(Random r, String device, String text, List<String> units, long t0) {
+        boolean second = r.nextInt(4) == 0;
+        ObjectNode v = Json.object().put("edge", "edge-line2").put("device", device).put("birthPublishTs", 1794182400000L).put("bdSeq", 0).put("seq", r.nextInt(256)).put("publishTs", t0 + r.nextInt(1 << 30))
+            .put("bridgeReceivedAt", t0).put("definitionSha256", r.nextInt(40) == 0 ? "0".repeat(64) : Canonical.digestOf(text.getBytes(StandardCharsets.UTF_8)))
+            .put("group", second ? "plant2" : "plant").put("sampleStream", second ? "3f0c2a52-6d0e-4c55-9d0b-0a6f5f1c7a02" : "3f0c2a52-6d0e-4c55-9d0b-0a6f5f1c7a01").put("sampleSeq", r.nextInt(160));
+        String kind = pick(r, List.of("joining-result", "joining-result", "joining-result", "joining-result", "intake-coverage", "not-known"));
+        v.put("recordKind", kind);
+        long t = t0 + (r.nextInt(1100) - 100) * 1000L;
+        com.fasterxml.jackson.databind.node.ArrayNode ms = v.putArray("members");
+        if (kind.equals("joining-result")) {
+            Map<String, Object> of = new LinkedHashMap<>();
+            of.put("ResultId", pick(r, Arrays.asList("R-" + r.nextInt(60), "R-" + r.nextInt(60), "R-" + r.nextInt(60), "R-" + r.nextInt(60), "R-" + r.nextInt(60), pick(r, Arrays.asList("", "NA", null)))));
+            of.put("SequenceNumber", pick(r, Arrays.asList(Integer.toString((int) ((t - t0) / 5000) + 20 + r.nextInt(3)), "18446744073709551615", "18446744073709551616", "007", null)));
+            of.put("IsPartial", pick(r, Arrays.asList(true, false, null)));
+            of.put("IsSimulated", r.nextInt(12) == 0);
+            of.put("ResultEvaluation", r.nextInt(30) == 0 ? 2147483648L : 1L);
+            of.put("VehicleId", pick(r, Arrays.asList(units.get(0), units.get(1), units.get(2), r.nextInt(3) == 0 ? "" : units.get(3), r.nextInt(3) == 0 ? null : "UNKNOWN")));
+            of.put("JointId", "J-07");
+            of.put("Torque", pick(r, Arrays.asList(120.5, 120, 1e16, 10000000000000000L, r.nextInt(5) == 0 ? new java.math.BigInteger("1" + "0".repeat(400)) : 0.1, null)));
+            for (JsonNode m : Json.read(text.getBytes(StandardCharsets.UTF_8)).get("members")) member(ms, m.get("name").textValue(), m.get("type").textValue(), of.get(m.get("name").textValue()), t);
+        } else {
+            String entry = pick(r, List.of("opened", "lost", "rejected", "rejected", "idle", "not-in-this-version"));
+            member(ms, "Intake/Entry", "String", entry, t0);
+            if (entry.equals("opened")) member(ms, "Intake/ConfigSha256", "String", "a".repeat(64), t0);
+            if (entry.equals("lost")) member(ms, "Intake/Reason", "String", "queue-overflow", t0);
+            if (entry.equals("rejected")) {
+                member(ms, "Intake/Reason", "String", "undecodable", t0);
+                member(ms, "Intake/EventTime", "Int64", pick(r, Arrays.asList(t, t, -1L, Long.MAX_VALUE, null)), t0);
+                member(ms, "Intake/ResultId", "String", pick(r, Arrays.asList("R-1", null)), t0);
+                member(ms, "Intake/SequenceNumber", "String", pick(r, Arrays.asList(Integer.toString(r.nextInt(200)), null)), t0);
+            }
+        }
+        return v;
+    }
+
+    private static void member(com.fasterxml.jackson.databind.node.ArrayNode ms, String name, String type, Object value, long t) {
+        ObjectNode m = ms.addObject().put("metric", name).put("sourceTs", t).put("type", type);
+        m.set("value", Json.JSON.valueToTree(value));
+        if (value == null) m.put("missingReason", "not-provided");
+    }
+
+    /** Puts {@code added.get(b)} at the end of batch {@code b}'s part of one partition. */
+    private static void spread(Path rec, String topic, int p, List<List<String>> added) throws Exception {
+        String key = Integer.toString(p);
+        for (int b = 0; b < added.size(); b++) if (!added.get(b).isEmpty()) {
+            ObjectNode m = (ObjectNode) Json.read(rec.resolve("manifest.json"));
+            Path f = rec.resolve(topic).resolve(p + ".jsonl");
+            List<String> l = new ArrayList<>(Files.readAllLines(f, StandardCharsets.UTF_8));
+            int at = (int) m.get("batches").get(b).get("throughOffsets").get(topic).path(key).asLong(-1);
+            l.addAll(at + 1, added.get(b));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < l.size(); i++) sb.append(l.get(i).replaceFirst("^\\{\"offset\":[0-9]+,", "{\"offset\":" + i + ",")).append('\n');
+            Files.write(f, sb.toString().getBytes(StandardCharsets.UTF_8));
+            ((ObjectNode) m.get("digests")).put(topic + "/" + p + ".jsonl", Canonical.digestOf(Files.readAllBytes(f)));
+            for (int i = b; i < m.get("batches").size(); i++) {
+                ObjectNode t = (ObjectNode) m.get("batches").get(i).get("throughOffsets").get(topic);
+                t.put(key, t.path(key).asLong(-1) + added.get(b).size());
+            }
+            Json.write(rec.resolve("manifest.json"), m);
+        }
     }
 
     /** Key and body of every work-record and sample row in topic order (the envelopes and the rulesDigest differ: they carry the

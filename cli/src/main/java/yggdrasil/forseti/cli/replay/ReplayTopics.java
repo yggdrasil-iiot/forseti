@@ -24,8 +24,8 @@ public final class ReplayTopics {
 
     /** The four input topics of the contract, in barrier order. */
     public static final List<String> INPUTS = List.of(InputParser.MESSAGES, InputParser.SESSIONS, InputParser.OCCUPANCY, InputParser.INCIDENTS);
-    /** The output journals: the four business topics, the two ledgers, the quarantine side store. */
-    public static final List<String> OUTPUTS = List.of(Stage1.WORK_RECORDS, Stage1.SAMPLES, Stage2.AFFECTED, Stage2.AFFECTED_SETS, DISPOSITIONS1, DISPOSITIONS2, QUARANTINE);
+    /** The output journals: the four business topics, the joining results (rows only in a run with a registered joining device), the two ledgers, the quarantine side store. */
+    public static final List<String> OUTPUTS = List.of(Stage1.WORK_RECORDS, Stage1.SAMPLES, Stage1.JOINING_RESULTS, Stage2.AFFECTED, Stage2.AFFECTED_SETS, DISPOSITIONS1, DISPOSITIONS2, QUARANTINE);
     public static final List<String> CONTROL = List.of(GENERATIONS, RECOVERY_CONTROL);
 
     public enum Role { INPUT, OUTPUT, CONTROL }

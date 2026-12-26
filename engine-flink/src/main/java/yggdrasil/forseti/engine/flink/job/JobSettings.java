@@ -277,6 +277,8 @@ public final class JobSettings implements Serializable {
     public final Stage1 stage1;
     public final Stage2 stage2;
     public final Routing router;
+    /** Whether the run has a joining device: every station then writes its progress on the joining results too. */
+    public final boolean joins;
     public final long outOfOrdernessMs;
     public final Map<String, List<Progress.Origin>> required = new TreeMap<>();
     public final List<Progress.Origin> rejectsRequired, incidentOrigins;
@@ -295,7 +297,9 @@ public final class JobSettings implements Serializable {
       String cause = n.path("causeKind").asText(Envelope.ONLINE);
       this.stage1 = new Stage1(rules, controls, cause);
       this.stage2 = new Stage2(rules, controls, cause);
-      this.router = new Routing(rules, JoiningDevices.of(n.get("joiningDefinitions"), rules));
+      JoiningDevices joining = JoiningDevices.of(n.get("joiningDefinitions"), rules);
+      this.router = new Routing(rules, joining);
+      this.joins = !joining.isEmpty();
       this.outOfOrdernessMs = rules.attribution().outOfOrdernessMs();
       Map<String, List<Integer>> stage1Subscribed = new LinkedHashMap<>();
       for (String t : EngineContract.STAGE1_TOPICS) stage1Subscribed.put(t, s.subscribed(t));

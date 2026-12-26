@@ -218,7 +218,8 @@ public final class RecordingCompare {
         ObjectNode byTopic = r.putObject("differencesByTopic");
         t.differencesByTopic.forEach((k, v) -> Json.putSafe(byTopic, k, v));
         ObjectNode keys = r.putObject("keysAtLastCut");
-        t.keysAtLastCut.forEach((k, v) -> Json.putSafe(keys, k, (long) v));
+        // the joining results only when there are any: a report of a recording without them keeps its bytes
+        t.keysAtLastCut.forEach((k, v) -> { if (v > 0 || !k.equals(RunFold.JOINING)) Json.putSafe(keys, k, (long) v); });
         ArrayNode ex = r.putArray("differenceExamples");
         t.examples.forEach(ex::add);
         ObjectNode d = r.putObject("dispositionCoverage");

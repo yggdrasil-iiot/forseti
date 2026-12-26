@@ -42,7 +42,7 @@ import yggdrasil.forseti.core.journal.Disposition;
  *  (about 440,000 messages, seven parts each) therefore holds the compact records and one cut of journal lines. */
 public final class Reconciliation implements AutoCloseable {
     static final String LEDGER1 = "forseti.dispositions-stage1", LEDGER2 = "forseti.dispositions-stage2";
-    static final List<String> ROW_TOPICS = List.of("forseti.work-records", "forseti.samples", "forseti.affected", "forseti.affected-sets");
+    static final List<String> ROW_TOPICS = List.of("forseti.work-records", "forseti.samples", "forseti.joining-results", "forseti.affected", "forseti.affected-sets");
     static final Set<String> STAGE1_INPUTS = Set.of(InputParser.MESSAGES, InputParser.SESSIONS, InputParser.OCCUPANCY);
 
     /** One recorded input. Until it is reconciled: its identities per part, its payload digest and its required part sets; after: only

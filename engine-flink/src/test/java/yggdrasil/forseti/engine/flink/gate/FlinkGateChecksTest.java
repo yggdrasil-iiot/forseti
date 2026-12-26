@@ -150,8 +150,8 @@ class FlinkGateChecksTest {
     topics.addAll(List.of("flink-smoke-plc-0a1b2c3d.ot.messages", "flink-store-pipeline-0a1b2c3d.forseti.generations", "flink-smoke-0A1B2C3D.ot.messages",
         "flink-smoke-0a1b2c3.ot.messages", "flink-smoke-0a1b2c3d.forseti.lineage"));
     List<String> own = FlinkRun.ownTopics("smoke", topics);
-    // 4 inputs and 7 outputs of the first attempt, the second attempt's input; its control topics are the store's (spec 577)
-    assertEquals(12, own.size(), own.toString());
+    // 4 inputs and 8 outputs of the first attempt, the second attempt's input; its control topics are the store's (spec 577)
+    assertEquals(13, own.size(), own.toString());
     assertTrue(own.contains(b + "ot.messages"));
     assertFalse(own.contains(a + "forseti.generations"));
     assertFalse(own.contains(a + "forseti.recovery-control"));

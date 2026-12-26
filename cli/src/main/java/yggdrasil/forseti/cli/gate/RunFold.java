@@ -27,9 +27,9 @@ import yggdrasil.forseti.core.journal.Envelope;
  *  with the cut they belong to (samples only when asked, a horizon recording has hundreds of thousands), and an order-independent
  *  fingerprint of every partition at every cut (for the run-to-run comparisons). Nothing here trusts a reported digest. */
 final class RunFold implements Closeable {
-    static final String WR = "forseti.work-records", SAMPLES = "forseti.samples", AFFECTED = "forseti.affected", SETS = "forseti.affected-sets",
+    static final String WR = "forseti.work-records", SAMPLES = "forseti.samples", AFFECTED = "forseti.affected", SETS = "forseti.affected-sets", JOINING = "forseti.joining-results",
         LEDGER1 = "forseti.dispositions-stage1", LEDGER2 = "forseti.dispositions-stage2";
-    static final List<String> ROWS = List.of(WR, SAMPLES, AFFECTED, SETS), LEDGERS = List.of(LEDGER1, LEDGER2);
+    static final List<String> ROWS = List.of(WR, SAMPLES, JOINING, AFFECTED, SETS), LEDGERS = List.of(LEDGER1, LEDGER2);
     static final BigInteger MAX_SAFE = BigInteger.valueOf(Json.MAX_SAFE);
 
     /** One revision of a key: the cut it belongs to, its revision, its recomputed digest, its canonical body text (null for a delete). */

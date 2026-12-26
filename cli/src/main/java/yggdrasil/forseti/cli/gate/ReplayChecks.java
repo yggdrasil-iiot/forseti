@@ -191,7 +191,7 @@ public final class ReplayChecks {
     static long scanRows(Path out, String runId, String artifact, List<String> pins, List<String> ts) throws IOException {
         long n = 0;
         int reported = 0;
-        for (String t : STATION_TOPICS) {
+        for (String t : Reconciliation.ROW_TOPICS) {
             Path dir = out.resolve("journals").resolve(t);
             if (!Files.isDirectory(dir)) continue;
             List<Path> files;

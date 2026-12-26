@@ -17,15 +17,15 @@ import yggdrasil.forseti.core.journal.*;
 import yggdrasil.forseti.core.rules.MemberCatalog;
 import yggdrasil.forseti.core.rules.RuleSet;
 
-/** The stage-1 decision function (rule sheet S2-S12; {@code plc-stamped} adds P1-P4 through {@link PlcStamped}: the visits are the
+/** The stage-1 decision function (rule sheet S2-S13; {@code plc-stamped} adds P1-P4 through {@link PlcStamped}: the visits are the
  *  stamped lifecycles instead of the occupancy joins, and under {@code crossCheck: none} an occupancy input is not read, so it has no
  *  output and changes no state). {@link #decide} reads only its arguments, the rule set
  *  and the negative controls it was constructed with: no clock, random, file, environment or static mutable state. It takes the state
- *  object, updates it and returns it with the outputs: {@link Row} (work records and samples; the envelope's {@code pins} and
+ *  object, updates it and returns it with the outputs: {@link Row} (work records, samples and joining results; the envelope's {@code pins} and
  *  {@code eventTimeAt} are the adapter's, see {@link #stamp}), {@link Disposition}, {@link QuarantineRecord}, {@link Progress.Stage1} and
  *  {@link Progress.Ledger}. Routing and door rejections (S1) are {@link Routing}'s. */
 public final class Stage1 {
-    public static final String WORK_RECORDS = "forseti.work-records", SAMPLES = "forseti.samples";
+    public static final String WORK_RECORDS = "forseti.work-records", SAMPLES = "forseti.samples", JOINING_RESULTS = "forseti.joining-results";
 
     public record Result(Stage1State state, List<Object> outputs) {}
 
@@ -185,12 +185,13 @@ public final class Stage1 {
         ObjectNode cause = Envelope.inputCause(causeKind, Events.inputKind(topic), Events.identity(r));
         Ctx c = new Ctx(s, out, cause, new Envelope.Trigger(topic, r.origin().partition(), r.origin().offset()), null);
         switch (topic) {
-            case InputParser.OCCUPANCY: occupancy(c, r, admissionW); break;
+            case InputParser.OCCUPANCY: joinedBy(c); occupancy(c, r, admissionW); break;
             case InputParser.SESSIONS: session(c, r); break;
-            case InputParser.MESSAGES: message(c, r, admissionW); break;
+            case InputParser.MESSAGES: if (plc != null) joinedBy(c); message(c, r, admissionW); break;
             default: throw new IllegalArgumentException("not a stage-1 input topic: " + topic);
         }
     }
+    private static void joinedBy(Ctx c) { c.s.joinedCause = c.cause; c.s.joinedTrigger = c.trigger; }
 
     private static String raw(Inputs.InputRecord r) { return Base64.getEncoder().encodeToString(r.rawValue()); }
 
@@ -320,6 +321,11 @@ public final class Stage1 {
     private void message(Ctx c, Inputs.InputRecord r, Long aw) {
         Stage1State s = c.s;
         Inputs.ProcessMessage m = (Inputs.ProcessMessage) r.parsed();
+        if (m.recordKind() != null) {   // S13: the door wrote its disposition; its rows are made at the cut close
+            JoiningResults.Joined x = JoiningResults.of(r);
+            if (s.joined.putIfAbsent(x.key(), x) == null) { s.joinedVisits = null; joinedBy(c); }
+            return;
+        }
         String digest = r.payloadDigest().sha256(), rule = r.payloadDigest().rule(), kind = "message";
         String session = Sessions.sessionKey(m.edge(), m.device(), m.birthPublishTs(), m.bdSeq());
         if (Sessions.view(s, s.lastW1).definitionChanged().contains(session)) {
@@ -490,7 +496,7 @@ public final class Stage1 {
         for (VisitClaim x : VisitClaim.derive(s, controls.firstWins())) if (x.key.equals(key) && x.online()) v = x;
         if (v == null) return;
         long enter = v.enter;
-        s.expired.put(key, new Stage1State.Expired(v.visitRef, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), !v.arrivalDeclared && !v.inputConflict, v.onlineExpiresAt(H, L)));
+        s.expired.put(key, new Stage1State.Expired(v.visitRef, v.unitId, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), !v.arrivalDeclared && !v.inputConflict, v.onlineExpiresAt(H, L)));
         String arrivalId = v.arrivalEventId, source = v.source;
         s.deliveries.removeIf((k, o) -> o.source.equals(source) && (o.eventId.equals(arrivalId)
             || o.list.stream().allMatch(d -> !d.arriving() && arrivalId.equals(d.content.path("arrivalEventId").asText()))));
@@ -513,7 +519,7 @@ public final class Stage1 {
         VisitClaim v = null;
         for (VisitClaim x : plc.derive(s).visits) if (x.key.equals(key)) v = x;
         if (v == null) return;
-        s.expired.put(key, new Stage1State.Expired(v.visitRef, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), !v.inputConflict, v.onlineExpiresAt(H, L)));
+        s.expired.put(key, new Stage1State.Expired(v.visitRef, v.unitId, v.enter, v.leave, v.leave == null ? v.attributionEnd : null, v.retracted(), !v.inputConflict, v.onlineExpiresAt(H, L)));
         s.deadlines.cancelAll(visitRef);
         dropSamples(s, x -> {
             Stage1State.Measurement m = x.sourceTs == null ? null : s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
@@ -542,7 +548,11 @@ public final class Stage1 {
         long w = cc.w1();
         s.lastW1 = w;
         ObjectNode cause = Envelope.timerCause(causeKind, w);
-        recompute(new Ctx(s, out, cause, null, w), w, null);
+        Ctx c = new Ctx(s, out, cause, null, w);
+        recompute(c, w, null);
+        // a cut may bring records and no time: a row it changes then names its input, as a timer at w would belong to the cut before
+        if (!s.joined.isEmpty()) joiningResults(s.joinedCause == null ? c : new Ctx(s, out, s.joinedCause, s.joinedTrigger, w));
+        s.joinedCause = null; s.joinedTrigger = null;
         List<VisitClaim> online = new ArrayList<>();
         if (plc == null) for (VisitClaim v : VisitClaim.derive(s, controls.firstWins())) if (v.online()) online.add(v);
         // S3: a sample stays until no admissible arrival can claim it (one is admitted while admissionW < enter + H + L) and no online visit's
@@ -577,6 +587,22 @@ public final class Stage1 {
         s.admissionW = w;
         s.progressCount++;
         s.touchHead();
+    }
+
+    /** S13 at the cut close: the station's joining rows, when a record came or a visit changed since the last time. An expired visit still
+     *  takes its results. */
+    private void joiningResults(Ctx c) {
+        Stage1State s = c.s;
+        List<JoiningResults.Visit> visits = new ArrayList<>();
+        StringBuilder sig = new StringBuilder();
+        if (plc != null) for (Stage1State.Expired x : s.expired.values())
+            visits.add(new JoiningResults.Visit(x.visitRef(), x.unitId(), x.enter() - tolE, x.leave() != null ? Long.valueOf(x.leave() + tolL) : x.attributionEnd(), x.retracted()));
+        for (VisitClaim v : plc != null ? plc.derive(s).visits : VisitClaim.derive(s, controls.firstWins()))
+            visits.add(new JoiningResults.Visit(v.visitRef, v.unitId, v.enter - tolE, v.windowUpper(tolL), v.retracted()));
+        for (JoiningResults.Visit v : visits) sig.append(v).append('\n');
+        if (sig.toString().equals(s.joinedVisits)) return;
+        for (JoiningResults.Out x : JoiningResults.rows(s.joined.values(), visits)) c.row(JOINING_RESULTS, x.key(), x.body(), s.joiningRows);
+        s.joinedVisits = sig.toString();
     }
 
     /** Under plc-stamped, at the cut close: snapshots that no online visit reads and no visit still to come can need as its start's witness (P4) leave with their unclaimed samples (same bound), and the

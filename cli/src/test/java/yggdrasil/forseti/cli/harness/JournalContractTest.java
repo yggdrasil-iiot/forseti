@@ -33,7 +33,7 @@ class JournalContractTest {
         for (String t : ReplayTopics.OUTPUTS) assertTrue(CONTRACT.describes(t), t);
         assertFalse(CONTRACT.describes("forseti.lineage"));
         assertEquals(Canonical.digestOf(Files.readAllBytes(Path.of("..", "schemas", JournalContract.FILE))), CONTRACT.sha256());
-        assertEquals("1.1.0", CONTRACT.version());
+        assertEquals("1.2.0", CONTRACT.version());
     }
 
     @Test void theRowsOfARunKeepTheContractAndAChangedRowDoesNot() throws Exception {
