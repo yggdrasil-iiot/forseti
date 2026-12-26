@@ -388,6 +388,123 @@ def test_expiry_drops_online_state_and_keeps_rows():
     assert digest(d.work("occ-1")) == before
 
 
+def test_the_next_vehicle_takes_its_samples_after_an_open_visit_expired():
+    d = Driver()
+    d.input(OCCUPANCY, arrival("occ-1", T, U1))
+    d.scans(T, T + 60_000)
+    d.cut(T + H + L)
+    record = d.work("occ-1")
+    nxt = T + H + L + 600_000
+    before, after = d.scan(nxt - 60_000)[1], d.scan(nxt + 60_000)[1]
+    d.input(OCCUPANCY, arrival("occ-3", nxt, U2))
+    d.cut()
+    assert d.sample(before, "Torque")["attributedTo"] == visit_ref("occ-1")
+    assert d.sample(after, "Torque")["attributedTo"] == visit_ref("occ-3")
+    assert d.work("occ-1") == record and record["interval"]["attributionEnd"] is None
+
+
+def test_a_late_arrival_takes_a_sample_of_an_expired_open_visit():
+    d = Driver()
+    d.input(OCCUPANCY, arrival("occ-1", T, U1))
+    counted = d.scan(T + 2 * L)[1]
+    t = T + H + L - 10_000
+    m = d.message(NR1, t, [member("Torque", 20.5, 0, t)])
+    free = d.input(MESSAGES, m)
+    d.cut(T + H + L)
+    record = d.work("occ-1")
+    assert d.sample(free, "Torque")["attributedTo"] == visit_ref("occ-1")
+    again = d.input(MESSAGES, m)
+    d.input(OCCUPANCY, arrival("occ-3", T + L, U2))
+    d.cut(T + H + L)
+    assert d.sample(free, "Torque")["attributedTo"] == visit_ref("occ-3")
+    assert d.sample(counted, "Torque")["attributedTo"] == visit_ref("occ-1")
+    assert d.dispositions(again) == [("member:Torque", "duplicate", "identical-redelivery")]
+    assert d.work("occ-1") == record and d.work("occ-3")["coverage"]["observedPeriods"] == 1
+
+
+def test_a_departure_cancelled_late_opens_the_visit_before_it_expires():
+    d = Driver()
+    d.input(OCCUPANCY, arrival("occ-1", T, U1))
+    leave = departure("occ-2", T + 126_000, U1, S1, "occ-1")
+    d.input(OCCUPANCY, leave)
+    d.cut(T + H + L + 1000)
+    d.input(OCCUPANCY, declared(leave, DID_NOT_OCCUR, T + H + L + 1000))
+    d.cut(T + H + L + 2000)
+    assert d.work("occ-1")["interval"]["leave"] is None and "missing-departure" in d.work("occ-1")["insufficiencyReasons"]
+
+
+def _torque(d, t, seq, value):
+    return {**d.message(NR1, t, [member("Torque", value, 0, t)]), "seq": seq}
+
+
+@pytest.mark.parametrize("first, second", [(9, 10), (10, 11)])
+def test_a_counted_measurement_stays_with_the_expired_visit(first, second):
+    d = Driver()
+    d.input(OCCUPANCY, arrival("occ-1", T, U1))
+    t = T + H - 10_000
+    u = t + 1000
+    counted, other = d.input(MESSAGES, _torque(d, t, first, 20.5)), d.input(MESSAGES, _torque(d, u, first, 20.5))
+    d.cut(T + H + L)
+    record = d.work("occ-1")
+    same, differing = d.input(MESSAGES, _torque(d, t, second, 20.5)), d.input(MESSAGES, _torque(d, u, second, 99.5))
+    d.input(OCCUPANCY, arrival("occ-3", T + H - 60_000, U2))
+    for w in (T + H + L, u + H + 1, u + H + L + 45_001):
+        d.cut(w)
+        assert d.work("occ-1") == record and d.work("occ-3")["coverage"]["observedPeriods"] == 0
+        assert [d.sample(x, "Torque")["attributedTo"] for x in (counted, same, other)] == [visit_ref("occ-1")] * 3
+        assert d.sample(differing, "Torque")["state"] == "quarantined"
+
+
+def test_a_row_past_its_bound_stays():
+    d = Driver()
+    d.input(OCCUPANCY, arrival("occ-1", T, U1))
+    inside = _torque(d, T + 5000, 9, 20.5)
+    counted, free = d.input(MESSAGES, inside), d.input(MESSAGES, _torque(d, T + H + 5000, 10, 20.5))
+    d.cut(T + H + L)
+    d.cut(T + 2 * H + L + 200_000)
+    again = d.input(MESSAGES, inside)
+    d.input(SESSIONS, session(NR1, "session-down", 9, {"from": T + H, "to": None}))
+    d.cut(T + 2 * H + L + 200_000)
+    assert d.dispositions(again) == [("member:Torque", "replay-required", "beyond-horizon")]
+    assert [d.sample(x, "Torque")["attributedTo"] for x in (counted, free)] == [visit_ref("occ-1")] * 2
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_final_row_keeps_the_sessions_it_was_judged_by(closed):
+    d = Driver()
+    d.input(OCCUPANCY, arrival("occ-1", T, U1))
+    leave = departure("occ-2", T + 18_000_000, U1, S1, "occ-1")
+    if closed:
+        d.input(OCCUPANCY, leave)
+    x = d.input(MESSAGES, _torque(d, T + 10_000, 9, 20.5))
+    d.cut(T + H + L - 1000)
+    d.input(SESSIONS, session(NR1, "session-down", 9, {"from": T + 9000, "to": None}))
+    d.cut(T + H + L - 500)
+    d.cut(T + H + L + 100_000)
+    if closed:
+        d.input(OCCUPANCY, declared(leave, DID_NOT_OCCUR, T + H + L + 100_000))
+    else:       # the same event with another content: both are withdrawn
+        d.input(SESSIONS, session(NR1, "session-down", 9, {"from": T + 20_000, "to": None}))
+    d.cut(T + H + L + 200_000)
+    d.scan(T + H + L + 200_000)
+    d.cut(T + H + L + 300_000)
+    assert d.sample(x, "Torque")["reason"] == "outside-session" and d.work("occ-1")["coverage"]["observedPeriods"] == 0
+
+
+def test_an_overlap_outlives_the_visit_that_expires_first():
+    d = Driver()
+    d.input(OCCUPANCY, arrival("occ-1", T, U1))
+    d.input(OCCUPANCY, departure("occ-2", T + 60_000, U1, S1, "occ-1"))
+    second = arrival("occ-3", T + 50_000, U2)
+    d.input(OCCUPANCY, second)
+    d.input(OCCUPANCY, departure("occ-4", T + 120_000, U2, S1, "occ-3"))
+    d.cut(T + 60_000 + H + L)
+    assert [d.work(x)["status"] for x in ("occ-1", "occ-3")] == ["retracted", "retracted"]
+    d.input(OCCUPANCY, declared(second, DID_NOT_OCCUR, T + 60_000 + H + L))
+    d.cut(T + 60_000 + H + L)
+    assert [d.work(x)["retraction"]["reason"] for x in ("occ-1", "occ-3")] == ["overlap", "error-declaration"]
+
+
 def test_an_open_visit_past_the_horizon_is_missing_departure():
     d = Driver()
     d.input(OCCUPANCY, arrival("occ-1", T, U1))

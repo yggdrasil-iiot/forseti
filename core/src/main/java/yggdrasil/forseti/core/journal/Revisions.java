@@ -44,6 +44,9 @@ public final class Revisions {
         return Optional.of(new Emission(revision, s == null ? null : s.lastDigest()));
     }
 
+    /** Whether the key ever had a row in this generation. */
+    public boolean has(long generation, JsonNode logicalKey) { return byGeneration.getOrDefault(generation, Map.of()).containsKey(keyOf(logicalKey)); }
+
     /** The delete control record's revision and supersedesDigest; the key must have a live row. */
     public Emission delete(long generation, JsonNode logicalKey) {
         Map<String, State> g = generation(generation);

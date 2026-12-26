@@ -484,7 +484,6 @@ class Stage1OccupancyJoinTest {
         long expiry = T + 60_000 + H + L;
         d.cut(expiry);
         assertEquals(0, d.state.onlineVisits());
-        assertEquals(0, d.state.onlineSamples());
         assertTrue(d.outputs.stream().noneMatch(o -> o instanceof Delete));
         assertEquals(before + 1, d.workRecordRows("occ-1").size(), "only the settlement row; expiry emits nothing");
         assertEquals("complete", status(d.workRecord("occ-1")));
@@ -492,7 +491,141 @@ class Stage1OccupancyJoinTest {
         d.cut(expiry);
         assertEquals(Disposition.Reason.CORRECTION_BEYOND_HORIZON, d.disposition(late, "errorDeclaration").body().reason());
         assertEquals(before + 1, d.workRecordRows("occ-1").size());
+        d.cut(expiry + 45_000);
+        assertEquals(0, d.state.onlineSamples(), "a sample stays until no admitted arrival can claim it");
     }
+
+    /** S3, S4: an open visit's record stays as it was when it expired, but its window still ends at the next arrival. */
+    @Test void theNextVehicleTakesItsSamplesAfterAnOpenVisitExpired() {
+        Driver d = Driver.station1();
+        d.input(OCC, arrival("occ-1", T, U1, S1));
+        d.scans(T, T + 60_000);
+        d.cut(T + H + L);
+        assertEquals(0, d.state.onlineVisits());
+        int rows = d.workRecordRows("occ-1").size();
+        long next = T + H + L + 600_000;
+        Inputs.InputRecord before = d.scan(next - 60_000).get(1), after = d.scan(next + 60_000).get(1);
+        d.input(OCC, arrival("occ-3", next, U2, S1));
+        d.cut();
+        assertEquals("occ-1", d.sampleRow(before, "Torque").get("attributedTo").get("arrivalEventId").asText());
+        assertEquals("occ-3", d.sampleRow(after, "Torque").get("attributedTo").get("arrivalEventId").asText());
+        assertEquals(rows, d.workRecordRows("occ-1").size());
+        assertTrue(d.workRecord("occ-1").get("interval").get("attributionEnd").isNull());
+    }
+
+    /** S3: a sample the expired visit's record does not count stays open to a late arrival, and is still known when it comes again. */
+    @Test void aLateArrivalTakesASampleOfAnExpiredOpenVisit() {
+        Driver d = Driver.station1();
+        d.input(OCC, arrival("occ-1", T, U1, S1));
+        Inputs.InputRecord counted = d.scan(T + 2 * L).get(1);
+        long t = T + H + L - 10_000;
+        ObjectNode m = d.message(NR1, t, member("Torque", new DoubleNode(20.5), 0, t));
+        Inputs.InputRecord free = d.input(MSG, m);
+        d.cut(T + H + L);
+        assertEquals("occ-1", d.sampleRow(free, "Torque").get("attributedTo").get("arrivalEventId").asText());
+        Inputs.InputRecord again = d.input(MSG, m);
+        d.input(OCC, arrival("occ-3", T + L, U2, S1));
+        d.cut(T + H + L);
+        assertEquals("occ-3", d.sampleRow(free, "Torque").get("attributedTo").get("arrivalEventId").asText());
+        assertEquals("occ-1", d.sampleRow(counted, "Torque").get("attributedTo").get("arrivalEventId").asText());
+        assertEquals(Disposition.Reason.IDENTICAL_REDELIVERY, d.disposition(again, "member:Torque").body().reason());
+        assertEquals(1, d.workRecord("occ-3").get("coverage").get("observedPeriods").asInt(), "the free sample, not the counted one");
+        d.cut(T + 2 * H + 2 * L + 45_000);
+        assertEquals(0, d.state.onlineSamples(), "nothing is kept past its own bound");
+    }
+
+    /** S7: an overlap stays decided when one of the two visits expires, and an expired visit does not lose it when the other is cancelled. */
+    @Test void anOverlapOutlivesTheVisitThatExpiresFirst() {
+        Driver d = Driver.station1();
+        d.input(OCC, arrival("occ-1", T, U1, S1));
+        d.input(OCC, departure("occ-2", T + 60_000, U1, S1, "occ-1"));
+        ObjectNode second = arrival("occ-3", T + 50_000, U2, S1);
+        d.input(OCC, second);
+        d.input(OCC, departure("occ-4", T + 120_000, U2, S1, "occ-3"));
+        d.cut(T + 60_000 + H + L);
+        assertEquals(1, d.state.onlineVisits());
+        assertEquals("retracted", status(d.workRecord("occ-1")));
+        assertEquals("retracted", status(d.workRecord("occ-3")));
+        d.input(OCC, declared(second, DID_NOT_OCCUR, T + 60_000 + H + L));
+        d.cut(T + 60_000 + H + L);
+        assertEquals("overlap", d.workRecord("occ-1").get("retraction").get("reason").asText());
+        assertEquals("error-declaration", d.workRecord("occ-3").get("retraction").get("reason").asText());
+    }
+
+    /** S3, S4: a departure cancelled while its visit is online opens the visit again, also when an open visit would have expired by then. */
+    @Test void aDepartureCancelledLateOpensTheVisitBeforeItExpires() {
+        Driver d = Driver.station1();
+        d.input(OCC, arrival("occ-1", T, U1, S1));
+        ObjectNode leave = departure("occ-2", T + 126_000, U1, S1, "occ-1");
+        d.input(OCC, leave);
+        d.cut(T + H + L + 1000);
+        assertEquals(1, d.state.onlineVisits());
+        d.input(OCC, declared(leave, DID_NOT_OCCUR, T + H + L + 1000));
+        d.cut(T + H + L + 2000);
+        assertEquals(0, d.state.onlineVisits());
+        assertTrue(reasons(d.workRecord("occ-1")).contains("missing-departure"));
+        assertTrue(d.workRecord("occ-1").get("interval").get("leave").isNull());
+    }
+
+    /** S2, S3: what an expired visit's record counts stays with it, whatever else is delivered of that measurement and in whatever order. */
+    @Test void aCountedMeasurementStaysWithTheExpiredVisit() {
+        for (int[] seq : new int[][] {{9, 10}, {10, 11}}) {   // the later sampleId sorts before the counted one, and after it
+            Driver d = Driver.station1();
+            d.roundTrip = true;
+            d.input(OCC, arrival("occ-1", T, U1, S1));
+            long t = T + H - 10_000, u = t + 1000;
+            Inputs.InputRecord counted = d.input(MSG, torque(d, t, seq[0], 20.5)), other = d.input(MSG, torque(d, u, seq[0], 20.5));
+            d.cut(T + H + L);
+            JsonNode record = d.workRecord("occ-1");
+            Inputs.InputRecord same = d.input(MSG, torque(d, t, seq[1], 20.5)), differing = d.input(MSG, torque(d, u, seq[1], 99.5));
+            d.input(OCC, arrival("occ-3", T + H - 60_000, U2, S1));
+            for (long w : new long[] {T + H + L, u + H + 1, u + H + L + 45_001}) {
+                d.cut(w);
+                assertEquals(record, d.workRecord("occ-1"));
+                assertEquals(0, d.workRecord("occ-3").get("coverage").get("observedPeriods").asInt());
+                for (Inputs.InputRecord r : List.of(counted, same, other)) assertEquals("occ-1", d.sampleRow(r, "Torque").get("attributedTo").get("arrivalEventId").asText());
+                assertEquals("quarantined", d.sampleRow(differing, "Torque").get("state").asText());
+            }
+        }
+    }
+
+    /** S3: a row is final once its sample is past its bound; neither a session event nor the message delivered again changes it. */
+    @Test void aRowPastItsBoundStays() {
+        Driver d = Driver.station1();
+        d.input(OCC, arrival("occ-1", T, U1, S1));
+        ObjectNode in = torque(d, T + 5000, 9, 20.5), after = torque(d, T + H + 5000, 10, 20.5);
+        Inputs.InputRecord counted = d.input(MSG, in), free = d.input(MSG, after);
+        d.cut(T + H + L);
+        d.cut(T + 2 * H + L + 200_000);
+        Inputs.InputRecord again = d.input(MSG, in);
+        d.input(SES, session(NR1, "session-down", 9, Json.putSafe(Json.object(), "from", T + H).putNull("to")));
+        d.cut(T + 2 * H + L + 200_000);
+        assertEquals("beyond-horizon", d.disposition(again, "member:Torque").body().reason().wire());
+        for (Inputs.InputRecord r : List.of(counted, free)) assertEquals("occ-1", d.sampleRow(r, "Torque").get("attributedTo").get("arrivalEventId").asText());
+    }
+    /** S3: what a row was when it became final stays, also when the session event it was judged by is withdrawn, or the visit is opened again, later. */
+    @Test void aFinalRowKeepsTheSessionsItWasJudgedBy() {
+        for (boolean closed : new boolean[] {false, true}) {
+            Driver d = Driver.station1();
+            d.input(OCC, arrival("occ-1", T, U1, S1));
+            ObjectNode leave = departure("occ-2", T + 18_000_000, U1, S1, "occ-1");
+            if (closed) d.input(OCC, leave);
+            Inputs.InputRecord x = d.input(MSG, torque(d, T + 10_000, 9, 20.5));
+            d.cut(T + H + L - 1000);
+            ObjectNode down = session(NR1, "session-down", 9, Json.putSafe(Json.object(), "from", T + 9000).putNull("to"));
+            d.input(SES, down);
+            d.cut(T + H + L - 500);
+            d.cut(T + H + L + 100_000);
+            if (closed) d.input(OCC, declared(leave, DID_NOT_OCCUR, T + H + L + 100_000));
+            else d.input(SES, session(NR1, "session-down", 9, Json.putSafe(Json.object(), "from", T + 20_000).putNull("to")));
+            d.cut(T + H + L + 200_000);
+            d.scan(T + H + L + 200_000);
+            d.cut(T + H + L + 300_000);
+            assertEquals("outside-session", d.sampleRow(x, "Torque").get("reason").asText());
+            assertEquals(0, d.workRecord("occ-1").get("coverage").get("observedPeriods").asInt());
+        }
+    }
+    private static ObjectNode torque(Driver d, long t, int seq, double value) { return d.message(NR1, t, member("Torque", new DoubleNode(value), 0, t)).put("seq", seq); }
 
     @Test void smokeSamplesDigest() {
         Driver d = Driver.station1();

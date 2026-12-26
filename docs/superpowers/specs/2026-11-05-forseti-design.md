@@ -552,6 +552,8 @@ Under `plc-stamped`, a visit start counts as witnessed only when the equipment w
 
 Online state of a visit expires at `onlineExpiresAt` — `leave + horizonMs + allowedLatenessMs` for a closed visit, `enter + horizonMs + allowedLatenessMs` for an open one. After expiry, an input that needs that visit's arrival never creates a new visit; it gets `replay-required`. Emitted insufficient records and stage-2 evidence follow their own retention.
 
+In `occupancy-join`, an expired visit's work record and the rows of the samples it counts do not change later. Other samples can still go to a late arrival until their row is final. A sample's row is final at `sourceTs + enterToleranceMs + horizonMs + allowedLatenessMs` or, if later, when the last online visit whose window contains it expires. An expired open visit's window still ends at the next non-retracted arrival.
+
 ### Stage 2
 Stage 2 executes per incident and unit, from the unit's own basis and the incident only. Stage 2 uses no engine watermark: a core `ProgressTracker` holds the last progress record per input topic and station, computes `W2(s) = min(progress[forseti.work-records][s], progress[forseti.samples][s])`, and fires stage-2 timers with `deadline ≤ W2(s)`. Flink stage 2 uses `noWatermarks()` and no event-time timers; Kafka Streams stage 2 uses no punctuator. Incidents neither advance nor hold `W2`.
 
@@ -786,7 +788,7 @@ Each step uses a dedicated feature branch and PR. Core comes before engines: whe
 
 ## Known differences between the core and the oracle
 
-No difference between the Java core and the Python oracle is known. Comparisons on random scenarios on 2026-12-24 and 2026-12-25 found the six differences below; all but the last were oracle errors against this specification and are fixed in the oracle. After the fixes, 780 random scenarios were compared and none differs. The committed gate scenarios do not contain these inputs, so unit tests cover them. The differences were:
+Comparisons on random scenarios on 2026-12-24 and 2026-12-25 found the six differences below; all but the last were oracle errors against this specification and are fixed in the oracle. After the fixes, 780 random scenarios were compared and none differs. The committed gate scenarios do not contain these inputs, so unit tests cover them. The differences were:
 
 - Identity values of Bad quality were accepted.
 - The reasons, boundary, and `leave` of a visit whose equipment close differently or at different times.
@@ -794,6 +796,10 @@ No difference between the Java core and the Python oracle is known. Comparisons 
 - `missing-departure` on a visit closed by an ID change.
 - Changes to a visit after `onlineExpiresAt` through late snapshots, session events, or sample numbers.
 - Opposite snapshots with the same `sourceTs`: there was no rule; on 2026-12-25 the owner decided that none of them counts, and both the core and the oracle were changed.
+
+On 2026-12-26, random `occupancy-join` scenarios around an expiry and two reviews of the fixes found more differences. All differences listed in this paragraph are fixed. The core had five errors. The window of an expired open visit never ended, so the next vehicle's samples were `ambiguous`. Samples of an expired visit were dropped at once, so a late arrival could not take them back. An overlap was forgotten when one of the two visits expired. A sample delivered again beyond the horizon replaced its row with `replay-required`. Sample numbers of an online visit's enter tolerance were dropped too early. The oracle had two errors. Inputs after the expiry still changed the work record of the expired visit. Inputs that came after a sample's row was final still changed that row. After the fixes, random scenarios with late arrivals and departures, cancellations, redeliveries, conflicts, session events, and sample numbers differ only in the ways the next paragraph describes. Unit tests on both sides cover the expiry cases.
+
+The following differences remain. None depends on an expiry of a visit. Some dispositions of messages in a measurement or identity conflict differ. For example, the core calls a redelivered copy `duplicate` and the oracle calls it `conflict`. An arrival with two differing error declarations still counts for S7 in the core, but not in the oracle. The unknown interval of a `session-ambiguous` event starts at the device's last observation before the event. When an identity conflict later withdraws that observation, the oracle moves the start to an earlier observation, and the core does not. When that observation has already left the core's state before the event arrives, only the oracle reports `session-ambiguous` for the visit.
 
 The full Flink gate (every shard and control) passed in CI with S12 and P4 on 2026-12-25 (`yggdrasil-iiot/forseti#66`).
 
