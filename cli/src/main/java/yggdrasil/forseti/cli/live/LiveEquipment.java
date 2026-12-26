@@ -131,14 +131,23 @@ public final class LiveEquipment {
             equipment.put(path, new Equipment(path, d.getValue(), ns, node, ref, version, sha, List.copyOf(members)));
         }
 
-        JsonNode occ = binding(payload, "mfg.occupancy"), inc = binding(payload, "quality.incidents");
-        OccupancyProfile op = new OccupancyProfile(Json.text(occ.path("format"), "schemaSha256"), texts(occ.path("sources")),
-            Json.text(occ.path("identity"), "pattern"), Json.text(occ.path("enter"), "bizStep"), Json.text(occ.path("leave"), "bizStep"),
-            texts(occ.path("correction").path("reasons")));
-        IncidentProfile ip = new IncidentProfile(Json.text(inc.path("format"), "schemaSha256"), texts(inc.path("kinds")));
+        OccupancyProfile op = occupancyProfile(payload);
+        IncidentProfile ip = incidentProfile(payload);
         long period = Json.safeLong(rule.path("coverage").get("expectedPeriodMs"), "coverage.expectedPeriodMs", 1, Json.MAX_SAFE);
         return new LiveStream(stream, Json.text(rule.path("identity"), "mode"), rule.path("identity").path("crossCheck").asText("none"), period,
             layout.stations(), Collections.unmodifiableSortedMap(equipment), op, ip);
+    }
+
+    static OccupancyProfile occupancyProfile(Path payload) {
+        JsonNode occ = binding(payload, "mfg.occupancy");
+        return new OccupancyProfile(Json.text(occ.path("format"), "schemaSha256"), texts(occ.path("sources")),
+            Json.text(occ.path("identity"), "pattern"), Json.text(occ.path("enter"), "bizStep"), Json.text(occ.path("leave"), "bizStep"),
+            texts(occ.path("correction").path("reasons")));
+    }
+
+    static IncidentProfile incidentProfile(Path payload) {
+        JsonNode inc = binding(payload, "quality.incidents");
+        return new IncidentProfile(Json.text(inc.path("format"), "schemaSha256"), texts(inc.path("kinds")));
     }
 
     /** The release payload directory the stream's head names. */

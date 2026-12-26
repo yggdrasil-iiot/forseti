@@ -29,9 +29,14 @@ import yggdrasil.forseti.core.canon.Canonical;
  *  {@code allowedLatenessMs + outOfOrdernessMs + expectedPeriodMs} on every device and every subscribed raw partition (spec 628). The
  *  {@code starve-station} overlay is injection 24 (spec 681): the station's telemetry is withheld and delivered as a late burst on
  *  resume, the batches written meanwhile declare it {@code starved} in {@code idleInputs}, and the deadlines the starvation keeps from
- *  being bracketed are listed in {@code manifest.starvation.heldDeadlines} instead of {@code deadlines}. */
+ *  being bracketed are listed in {@code manifest.starvation.heldDeadlines} instead of {@code deadlines}.
+ *
+ *  <p>{@link #assemble} takes the occupancy events and incident revisions from outside ({@link Records}). Its scenario is a physical
+ *  one: the visits say where the cars were and which tools ran, and only drive the telemetry. The deadlines and the ground truth follow
+ *  the records, because the records and the telemetry are all that a judge of the recording can see. */
 public final class ScenarioBuilder {
     public static final String GENERATOR = "forseti recordings build 0.1.0";
+    public static final String ASSEMBLER = "forseti recordings assemble 0.1.0";
     public static final int PARTITIONS = 6;
     // The bridge and producer timing the scenario file may override (plan Step 8.1's example lines).
     static final long SERVER_DELAY_MS = 10, PUBLISH_DELAY_MS = 50, BRIDGE_DELAY_MS = 120, RECORD_DELAY_MS = 200;
@@ -41,6 +46,11 @@ public final class ScenarioBuilder {
 
     /** What a build produced: the counts the lock pins, and the lock itself. */
     public record Built(long messages, long samples, long sessions, long occupancy, long incidents, long cuts, ObjectNode lock) {}
+
+    /** One record from outside and when it is delivered, in epoch milliseconds. */
+    public record Delivered(ObjectNode value, long knownAt) {}
+    /** The records of a manufacturing execution system, each list in delivery order; {@code origin} goes into the manifest. */
+    public record Records(List<Delivered> occupancy, List<Delivered> incidents, ObjectNode origin) {}
 
     private record Visit(int index, String unit, String station, long enter, long leave, List<String> tools, long visitSeq) {}
     private record Stamp(String station, List<String> equipment, String visitId, String unit, long from, long to, boolean closes) {}
@@ -69,14 +79,26 @@ public final class ScenarioBuilder {
 
     public static Built build(JsonNode s, String scenarioSha256, Path registry, Path out) {
         Synthesizer[] streaming = new Synthesizer[1];
-        try { return build(s, scenarioSha256, registry, out, streaming); }
+        try { return build(s, scenarioSha256, registry, out, streaming, null); }
         catch (RuntimeException | Error e) { if (streaming[0] != null) streaming[0].abort(); throw e; }
+    }
+
+    /** A recording of the physical scenario with {@code given} as its occupancy events and incident revisions. */
+    public static Built assemble(Path physical, Records given, Path registry, Path out) {
+        byte[] raw;
+        try { raw = Files.readAllBytes(physical); } catch (IOException e) { throw new UncheckedIOException(e); }
+        JsonNode s = Json.read(raw);
+        for (String f : List.of("incidents", "occupancy", "temporal", "synthetic", "horizonDeadlines", "onlineExpiryDeadlines"))
+            if (s.has(f)) throw refuse("a physical scenario has no " + f);
+        for (JsonNode v : s.path("visits")) if (v.has("visitSeq")) throw refuse("a physical visit has no visitSeq: the records number the visits");
+        if (!"occupancy-join".equals(s.path("mode").asText())) throw refuse("a physical scenario is an occupancy-join scenario");
+        return build(s, Canonical.digestOf(raw), registry, out, new Synthesizer[1], given);
     }
 
     /** {@code "synthetic": true} (plan Task 17): the telemetry is streamed to its files by a {@link Synthesizer} as it is generated
      *  instead of being collected; every other input, the batches, the deadlines and the ground truth are planned here as for a
      *  hand-made scenario, under the same rules. */
-    private static Built build(JsonNode s, String scenarioSha256, Path registry, Path out, Synthesizer[] streaming) {
+    private static Built build(JsonNode s, String scenarioSha256, Path registry, Path out, Synthesizer[] streaming, Records given) {
         if (Json.safeLong(s.get("scenarioVersion"), "scenarioVersion", 1, 1) != 1) throw refuse("scenarioVersion");
         String name = Json.text(s, "name");
         String mode = Json.text(s, "mode");
@@ -155,6 +177,9 @@ public final class ScenarioBuilder {
         if (starve != null && (synthetic || !full)) throw refuse("starve-station needs a hand-made scenario that reads its rule from the registry");
         if (full && tailMs < rule.lateness() + rule.ooo() + rule.period())   // spec 628
             throw refuse("tailMs " + tailMs + " is shorter than allowedLatenessMs + outOfOrdernessMs + expectedPeriodMs = " + (rule.lateness() + rule.ooo() + rule.period()));
+        if (given != null && !(ov.delays.isEmpty() && ov.redelivers.isEmpty() && ov.declarations.isEmpty() && ov.resends.isEmpty()
+                && ov.lateCorrections.isEmpty() && ov.noDeparture.isEmpty() && ov.mismatches.isEmpty()))
+            throw refuse("an injection that changes the occupancy events: change the records instead");
         List<Visit> visits = new ArrayList<>();
         int vi = 0;
         List<JsonNode> visitNodes = new ArrayList<>();
@@ -172,7 +197,7 @@ public final class ScenarioBuilder {
                 if (!devices.containsKey(path) || !stationOf.get(path).equals(station) || path.equals(station)) throw refuse("visit " + vi + " tool " + t.asText());
                 tools.add(path);
             }
-            visits.add(new Visit(vi, Json.text(v, "unit"), station, enter, leave, List.copyOf(tools), Json.safeLong(v.get("visitSeq"), "visits.visitSeq", Json.NON_NEGATIVE)));
+            visits.add(new Visit(vi, Json.text(v, "unit"), station, enter, leave, List.copyOf(tools), given != null ? 0 : Json.safeLong(v.get("visitSeq"), "visits.visitSeq", Json.NON_NEGATIVE)));
         }
 
         List<Stamp> stamps = new ArrayList<>();
@@ -240,10 +265,31 @@ public final class ScenarioBuilder {
             }
         }
 
+        if (given != null) for (Delivered d : given.incidents()) {
+            ObjectNode v = d.value();
+            String equipmentRef = Json.text(v, "equipmentRef");
+            if (!devices.containsKey(equipmentRef)) throw refuse("incident on undeclared equipment " + equipmentRef);
+            revisions.add(new Revision(Json.text(v, "incidentId"), v.get("revision").longValue(), sinceT0(d, t0), v, equipmentRef, Json.text(v, "stationRef"),
+                v.get("suspectTo").isNull() ? null : v.get("suspectTo").longValue() - t0));
+        }
+
         // Occupancy deliveries: the two events of every visit, then the overlays' re-sends, delays, removals and corrections.
         List<Occ> occList = new ArrayList<>();
         Map<String, Visit> visitOfEvent = new HashMap<>();
-        for (Visit v : visits) {
+        if (given != null) {
+            Set<Visit> recorded = new HashSet<>();
+            for (Delivered d : given.occupancy()) {
+                ObjectNode o = d.value();
+                occList.add(new Occ(o, sinceT0(d, t0), occList.size()));
+                occSource = Json.text(o, "source");
+                if (!stations.contains(Json.text(o, "readPoint"))) throw refuse("occupancy at an undeclared station " + Json.text(o, "readPoint"));
+                if (!ARRIVING.equals(Json.text(o, "bizStep"))) continue;
+                for (Visit v : visits) if (v.station().equals(Json.text(o, "readPoint")) && v.unit().equals(Json.text(o, "unitId")) && t0 + v.enter() == o.get("eventTime").longValue()) {
+                    if (!recorded.add(v)) throw refuse("two arrivals record visit " + v.index());
+                    visitOfEvent.put(Json.text(o, "eventId"), v);
+                }
+            }
+        } else for (Visit v : visits) {
             String a = "occ-" + (2 * v.index() - 1), d = "occ-" + (2 * v.index());
             String unit = v.unit();
             for (Overlays.CrossCheckMismatch m : ov.mismatches) if (m.station().equals(v.station()) && v.enter() < m.to() && m.from() < v.leave()) unit = m.otherUnit();
@@ -252,7 +298,7 @@ public final class ScenarioBuilder {
             visitOfEvent.put(a, v); visitOfEvent.put(d, v);
         }
         applyOccupancyOverlays(ov, occList, visitOfEvent, t0, recordDelay);
-        occList.sort(Comparator.comparingLong(Occ::deliverAt).thenComparingLong(o -> o.value().get("eventTime").longValue())
+        if (given == null) occList.sort(Comparator.comparingLong(Occ::deliverAt).thenComparingLong(o -> o.value().get("eventTime").longValue())
             .thenComparing(o -> o.value().get("eventId").textValue()).thenComparingInt(Occ::order));
 
         // The telemetry end: E = max(telemetryTo, lastBusinessEvent) + tailMs (one rule for every scenario, plan Task 16).
@@ -305,6 +351,8 @@ public final class ScenarioBuilder {
             if (lateRef == null) throw refuse("planned-late-samples: holeAt " + late.holeAt() + " lies in no visit of " + stationOf.get(late.device()));
             lastBusiness = Math.max(lastBusiness, lateT);   // the planned cut; the late samples follow it in the next batch
         }
+        // The records must not change what the machines measured, so a physical scenario says itself how long the telemetry goes on.
+        if (given != null && lastBusiness > to) throw refuse("the records go on to " + lastBusiness + ", after telemetryTo " + to);
         long end = Math.max(to, lastBusiness) + tailMs;
         if (end < from || (end - from) % scanMs != 0) throw refuse("telemetry end " + end + " is not on the scan grid from " + from);
         long scans = (end - from) / scanMs + 1;
@@ -313,7 +361,18 @@ public final class ScenarioBuilder {
         // incident (suspectTo + L).
         List<Due> dues = new ArrayList<>();
         if (mode.equals("occupancy-join")) {
-            if (!full) for (Visit v : visits) dues.add(new Due("visit-settlement", "visit-" + v.index(), v.station(), v.leave() + latenessMs));
+            if (given != null) {
+                record Leave(int visit, String ref, String station, long at) {}   // a record of no physical visit is named by its arrival
+                TreeSet<Leave> leaves = new TreeSet<>(Comparator.comparingInt(Leave::visit).thenComparing(Leave::ref).thenComparingLong(Leave::at));
+                for (Occ o : occList) {
+                    ObjectNode x = o.value();
+                    if (!DEPARTING.equals(x.get("bizStep").asText()) || x.has("errorDeclaration")) continue;
+                    String arrival = x.get("arrivalEventId").asText();
+                    Visit v = visitOfEvent.get(arrival);
+                    leaves.add(new Leave(v == null ? Integer.MAX_VALUE : v.index(), v == null ? arrival : "visit-" + v.index(), Json.text(x, "readPoint"), x.get("eventTime").longValue() - t0));
+                }
+                for (Leave l : leaves) dues.add(new Due("visit-settlement", l.ref(), l.station(), l.at() + latenessMs));
+            } else if (!full) for (Visit v : visits) dues.add(new Due("visit-settlement", "visit-" + v.index(), v.station(), v.leave() + latenessMs));
             else {
                 TreeMap<Integer, TreeSet<Long>> leaves = new TreeMap<>();
                 for (Occ o : occList) {
@@ -710,7 +769,8 @@ public final class ScenarioBuilder {
         if (!full) expected = expected(t0, visits, stamps, revisions.stream().map(Revision::incidentId).distinct().sorted().toList(), settleTarget);
         else {
             Map<String, GroundTruth.VisitFacts> facts = new HashMap<>();
-            if (mode.equals("occupancy-join")) for (Visit v : visits) facts.put("occ-" + (2 * v.index() - 1), new GroundTruth.VisitFacts("visit-" + v.index(), "occ-" + (2 * v.index() - 1), v.tools()));
+            if (given != null) visitOfEvent.forEach((arrival, v) -> facts.put(arrival, new GroundTruth.VisitFacts("visit-" + v.index(), arrival, v.tools())));
+            else if (mode.equals("occupancy-join")) for (Visit v : visits) facts.put("occ-" + (2 * v.index() - 1), new GroundTruth.VisitFacts("visit-" + v.index(), "occ-" + (2 * v.index() - 1), v.tools()));
             else for (Stamp st : stamps) {
                 List<String> tools = List.of();
                 for (Visit v : visits) if (v.station().equals(st.station()) && v.enter() <= st.from() && st.from() < v.leave()) tools = v.tools();
@@ -736,6 +796,7 @@ public final class ScenarioBuilder {
         }
         files.put(Recording.EXPECTED, Json.pretty(expected));
 
+        String generator = given != null ? ASSEMBLER : synthetic ? Synthesizer.GENERATOR : GENERATOR;
         ObjectNode manifest = Json.object();
         Json.putSafe(manifest, "recordingVersion", 1);
         manifest.put("name", name);
@@ -743,7 +804,8 @@ public final class ScenarioBuilder {
         ObjectNode source = manifest.putObject("source");
         source.put("scenario", name);
         source.put("scenarioSha256", scenarioSha256);
-        source.put("generator", synthetic ? Synthesizer.GENERATOR : GENERATOR);
+        source.put("generator", generator);
+        if (given != null) source.set("records", given.origin().deepCopy());
         Json.putSafe(source, "seed", seed);
         ArrayNode overlays = source.putArray("overlays");
         ov.all.forEach(overlays::add);
@@ -778,7 +840,7 @@ public final class ScenarioBuilder {
         Json.putSafe(lock, "lockVersion", 1);
         lock.put("scenario", name);
         lock.put("scenarioSha256", scenarioSha256);
-        lock.put("generator", synthetic ? Synthesizer.GENERATOR : GENERATOR);
+        lock.put("generator", generator);
         ObjectNode counts = lock.putObject("counts");
         Json.putSafe(counts, "messages", messages);
         Json.putSafe(counts, "samples", samples);
@@ -987,6 +1049,11 @@ public final class ScenarioBuilder {
         if (arrival != null) o.put("arrivalEventId", arrival);
         o.put("source", source);
         return o;
+    }
+
+    private static long sinceT0(Delivered d, long t0) {
+        if (d.knownAt() < t0) throw refuse("a record delivered before T0: " + d.value());
+        return d.knownAt() - t0;
     }
 
     private static boolean stationOccupied(List<Visit> visits, String station, long t) {
