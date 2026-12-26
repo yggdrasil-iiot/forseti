@@ -344,7 +344,7 @@ public final class ReferenceEngine {
                     }
                     StationTask.CutOutputs co = closed.get();
                     if (co.cutId() != cutId) throw new IllegalStateException("station " + task.station + ": closed cut " + co.cutId() + " at batch " + cutId);
-                    write(journals, co.outputs(), task.partition);
+                    write(journals, co.outputs(), task.partition, !joining.isEmpty());
                     Stage2Task.CutOutputs c2 = t2.cut(cutId, co.outputs());
                     write2(journals, c2.outputs(), t2.partition);
                     perStation.put(task.station, new CutLog.StationCut(co.w1(), co.admissionW(), c2.w2(), co.mergedCutIds(), task.onlineVisits()));
@@ -377,12 +377,16 @@ public final class ReferenceEngine {
         return new Result(runId, o.out(), cutLog.size(), record);
     }
 
-    private static void write(JournalFiles journals, List<Object> outputs, int partition) {
+    /** {@code joins}: the run has a joining device, so every station writes its progress on that topic too. */
+    private static void write(JournalFiles journals, List<Object> outputs, int partition, boolean joins) {
         for (Object x : outputs) {
             if (x instanceof Row r) journals.row(r, partition);
             else if (x instanceof Disposition d) journals.disposition(d, partition);
             else if (x instanceof QuarantineRecord q) journals.quarantine(q, partition);
-            else if (x instanceof Progress.Stage1 p) { journals.progress(Stage1.WORK_RECORDS, p, partition); journals.progress(Stage1.SAMPLES, p, partition); }
+            else if (x instanceof Progress.Stage1 p) {
+                journals.progress(Stage1.WORK_RECORDS, p, partition); journals.progress(Stage1.SAMPLES, p, partition);
+                if (joins) journals.progress(Stage1.JOINING_RESULTS, p, partition);
+            }
             else if (x instanceof Progress.Ledger l) journals.progress(JournalFiles.DISPOSITIONS, l, partition);
             else throw new IllegalStateException("not a stage-1 output: " + x);
         }

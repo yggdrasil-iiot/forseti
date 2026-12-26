@@ -10,7 +10,7 @@
                --definitions <manifest> --out <dir> [--lenient] [--subscribe <topic>=<p,p>] [--check-journals <run>]
                [--snapshots [--cut-ids <k,k>]] [--stream] [--no-memo]
                                                           for every cut of the cut log, the live rows the oracle recomputes from
-                                                          scratch from the inputs delivered through that cut, as six tables per
+                                                          scratch from the inputs delivered through that cut, as seven tables per
                                                           cut in <out>/cut-<cutId>/<table>.json: the stage's journals ({logical
                                                           key JSON -> body}) and dispositions-stage1 / dispositions-stage2
                                                           ({identity JSON -> {disposition, reason, deliveries}}); see table_text
@@ -100,7 +100,7 @@ def _write(path: Path, value) -> None:
 
 # --- the cut stream -------------------------------------------------------------------------------------------------------
 
-TABLES = (stage1.WORK_RECORDS, stage1.SAMPLES, "dispositions-stage1", stage2.AFFECTED, stage2.AFFECTED_SETS, "dispositions-stage2")
+TABLES = (stage1.WORK_RECORDS, stage1.SAMPLES, stage1.JOINING_RESULTS, "dispositions-stage1", stage2.AFFECTED, stage2.AFFECTED_SETS, "dispositions-stage2")
 
 
 def set_hash(digests: dict) -> str:
@@ -239,11 +239,16 @@ def _run(a, out, err, acks) -> int:
             ds = [d for d in every if d.cut <= c.index and (s1.of_joining_device(d) or not completed.held(d, frozen, rs.stations))]
             listed = {s: completed.last(s, c.index) for s in rs.stations}
             w1 = {s: by_index[i].per_station[s].w1 for s, i in listed.items() if i is not None}
-            r1 = s1.evaluate([d for d in ds if d.topic != "quality.incidents"], admission, w1)
+
+            def unapplied(d):
+                s = s1.station_of(d.read.parsed.device)
+                return s in frozen and (frozen[s] is None or d.cut > frozen[s])
+            r1 = s1.evaluate([d for d in ds if d.topic != "quality.incidents"], admission, w1, unapplied)
             tables = {}
             if a.command in ("stage1", "all"):
                 tables[stage1.WORK_RECORDS] = r1.work_records
                 tables[stage1.SAMPLES] = r1.samples
+                tables[stage1.JOINING_RESULTS] = r1.joining_results
                 tables["dispositions-stage1"] = stage1.dispositions_by_identity(r1.dispositions)
             if a.command in ("stage2", "all"):
                 w2 = {s: (by_index[i].per_station[s].w2 if by_index[i].per_station[s].w2 is not None else by_index[i].per_station[s].w1)

@@ -44,7 +44,7 @@ final class Comparison {
     static final String DISP1 = "dispositions-stage1", DISP2 = "dispositions-stage2", STREAM_TOPIC = "oracle-stream";
     static final List<String> ORACLE_DISPOSITIONS = List.of(DISP1, DISP2);
     /** The oracle's tables of a cut, in the order it writes them. */
-    static final List<String> TABLES = List.of(RunFold.WR, RunFold.SAMPLES, DISP1, RunFold.AFFECTED, RunFold.SETS, DISP2);
+    static final List<String> TABLES = List.of(RunFold.WR, RunFold.SAMPLES, RunFold.JOINING, DISP1, RunFold.AFFECTED, RunFold.SETS, DISP2);
 
     /** A difference kept for its diff file: the oracle's body when it was at hand, otherwise read from the snapshot rerun. */
     record Pending(long cut, String topic, String table, String key, boolean oracleHas, JsonNode expected, JsonNode actual, JsonNode offsetRanges) {}

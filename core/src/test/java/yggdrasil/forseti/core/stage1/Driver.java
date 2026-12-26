@@ -55,10 +55,11 @@ final class Driver {
     static SegmentShadow<Stage1State> shadow() { return new SegmentShadow<>(Stage1State::drainChanged, Stage1State::segments, Stage1State::fromSegments, Stage1State::toJson); }
 
     Driver(RuleSet rules, String station) { this(rules, station, NegativeControls.NONE); }
-    Driver(RuleSet rules, String station, NegativeControls controls) {
+    Driver(RuleSet rules, String station, NegativeControls controls) { this(rules, station, controls, JoiningDevices.NONE); }
+    Driver(RuleSet rules, String station, NegativeControls controls, JoiningDevices joining) {
         this.rules = rules;
         this.stage1 = new Stage1(rules, controls);
-        this.routing = new Routing(rules);
+        this.routing = new Routing(rules, joining);
         this.station = station;
         this.state = stage1.newState(1, station);
     }

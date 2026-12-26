@@ -13,13 +13,13 @@ import yggdrasil.forseti.core.rules.RuleSet;
 
 /** The devices that send joining (tightening) records under Muninn's Q-wire event v2 (docs/contracts/upstream/q-wire-event-v2.md, a
  *  draft), each with the members of its governed definition. A joining record is an event, never a sample: {@link Routing} judges it here
- *  by itself and no station ever receives it. The bridge has refused what one message shows by itself; what can still be read from the
+ *  by itself, and its station receives a sound one only for {@link JoiningResults}. The bridge has refused what one message shows by itself; what can still be read from the
  *  {@code ot.messages} record is checked again (E30, E31), with the completeness and the types only an owner of the definition can check. */
 public final class JoiningDevices {
     public static final JoiningDevices NONE = new JoiningDevices(Map.of());
 
     static final String RESULT = "joining-result", INTAKE = "intake-coverage", DECLARATION = "declaration";
-    private static final String ENTRY = "Intake/Entry", REASON = "Intake/Reason", CONFIG = "Intake/ConfigSha256";
+    static final String ENTRY = "Intake/Entry", REASON = "Intake/Reason", CONFIG = "Intake/ConfigSha256";
 
     private record Metric(String type, boolean mayBeMissing) {}
     /** One judgement: the reason and the refs of the ledger row. */
@@ -32,7 +32,10 @@ public final class JoiningDevices {
         "idle", Map.of(ENTRY, TEXT),
         "lost", Map.of(ENTRY, TEXT, REASON, TEXT),
         "rejected", Map.of(ENTRY, TEXT, REASON, TEXT, "Intake/EventTime", new Metric("Int64", true), "Intake/ResultId", OPTIONAL_TEXT, "Intake/SequenceNumber", OPTIONAL_TEXT));
-    private static final Set<String> INTEGERS = Set.of("Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64");
+    private static final Map<String, String> ROLES = Map.of(JoiningResults.VEHICLE, "String", JoiningResults.SEQUENCE, "String", JoiningResults.SIMULATED, "Boolean",
+        JoiningResults.OFFLINE, "Boolean");
+    /** Integer type to its bits, negative when signed. */
+    private static final Map<String, Integer> INTEGERS = Map.of("Int8", -8, "Int16", -16, "Int32", -32, "Int64", -64, "UInt8", 8, "UInt16", 16, "UInt32", 32, "UInt64", 64);
     private static final Pattern UUID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), SHA256 = Pattern.compile("[0-9a-f]{64}");
 
     private final Map<String, Map<String, Metric>> members;   // device -> member of a result -> its type
@@ -41,7 +44,7 @@ public final class JoiningDevices {
 
     /** {@code definitions}: device to the text of its governed definition (a recording's {@code joiningDefinitions}; absent: none). The
      *  text must have the digest the rule set pins for the device, so the generation's pins cover it. A device with a member in the rule is
-     *  a sample device and is refused. */
+     *  a sample device and is refused, and so is one under no station of the rule: no visit could take its results. */
     public static JoiningDevices of(JsonNode definitions, RuleSet rules) {
         if (definitions == null || definitions.isMissingNode() || definitions.isNull()) return NONE;
         if (!definitions.isObject()) throw new IllegalArgumentException("joiningDefinitions is not an object");
@@ -52,6 +55,7 @@ public final class JoiningDevices {
             if (!e.getValue().isTextual() || !Canonical.digestOf(e.getValue().textValue().getBytes(StandardCharsets.UTF_8)).equals(pins.path(device).path("sha256").asText()))
                 throw new IllegalArgumentException(at + "not the definition pinned for it");
             if (rules.members().equipment().contains(device)) throw new IllegalArgumentException(at + "a device of the rule's members");
+            if (rules.hierarchy().stationOf(rules.attribution().stations(), device).isEmpty()) throw new IllegalArgumentException(at + "under no station of the rule");
             JsonNode list = Json.read(e.getValue().textValue().getBytes(StandardCharsets.UTF_8)).path("members");
             if (!list.isArray()) throw new IllegalArgumentException(at + "not a governed definition");
             Map<String, Metric> types = new TreeMap<>();
@@ -62,12 +66,16 @@ public final class JoiningDevices {
             }
             if (!OPTIONAL_TEXT.equals(types.get("ResultId")) || !new Metric("Boolean", true).equals(types.get("IsPartial")))   // E10
                 throw new IllegalArgumentException(at + "ResultId or IsPartial");
+            ROLES.forEach((name, type) -> { if (types.containsKey(name) && !types.get(name).type().equals(type)) throw new IllegalArgumentException(at + name + " is not a " + type); });
             all.put(device, types);
         });
         return new JoiningDevices(all);
     }
 
     public boolean contains(String device) { return members.containsKey(device); }
+    public boolean isEmpty() { return members.isEmpty(); }
+    /** Whether this version of the contract has the intake entry. */
+    static boolean knows(String entry) { return entry != null && INTAKE_TABLE.containsKey(entry); }
 
     /** Judges one record of a registered device; {@code value} has parsed as a process message, so its metrics are named and distinct. */
     Verdict judge(String device, JsonNode value) {
@@ -112,8 +120,9 @@ public final class JoiningDevices {
     private static boolean fits(JsonNode v, String type) {
         if (type.equals("String")) return v.isTextual();
         if (type.equals("Boolean")) return v.isBoolean();
-        if (INTEGERS.contains(type)) return v.isIntegralNumber();
-        if (type.equals("Float") || type.equals("Double")) return v.isNumber();
+        Integer bits = INTEGERS.get(type);
+        if (bits != null) return v.isIntegralNumber() && (bits < 0 ? v.bigIntegerValue().bitLength() < -bits : v.bigIntegerValue().signum() >= 0 && v.bigIntegerValue().bitLength() <= bits);
+        if (type.equals("Float") || type.equals("Double")) return v.isNumber() && Double.isFinite(v.doubleValue());
         return true;
     }
 }

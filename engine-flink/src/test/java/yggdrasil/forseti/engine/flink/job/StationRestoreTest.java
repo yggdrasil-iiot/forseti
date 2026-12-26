@@ -89,7 +89,7 @@ class StationRestoreTest {
   @Test void theJobSettingsCarryTheJoiningDefinitions() throws Exception {
     Path recDir = tmp.resolve("recording");
     ScenarioBuilder.build(ROOT.resolve("engine-fixtures/scenarios/shared/baseline.json"), ROOT.resolve("fixtures/live/registry"), recDir);
-    String device = "site:joining1", text = Json.read(ROOT.resolve("docs/contracts/upstream/q-wire-event-v2-cases.json")).get("governed_definition").textValue();
+    String device = "site-019:line2:station1:joining1", text = Json.read(ROOT.resolve("docs/contracts/upstream/q-wire-event-v2-cases.json")).get("governed_definition").textValue();
     ObjectNode manifest = (ObjectNode) Json.read(recDir.resolve("manifest.json"));
     ((ObjectNode) manifest.get("definitions")).putObject(device).put("templateRef", "Test-JoiningResult").put("version", "1.0.0")
         .put("sha256", Canonical.digestOf(text.getBytes(StandardCharsets.UTF_8)));
@@ -126,6 +126,12 @@ class StationRestoreTest {
     Path recDir = tmp.resolve("recording"), state = tmp.resolve("state");
     Path scenario = ROOT.resolve("engine-fixtures/scenarios/shared/baseline.json"), registry = ROOT.resolve("fixtures/live/registry");
     ScenarioBuilder.build(scenario, registry, recDir);
+    String tool = "site-019:line2:station1:joining1", definition = Json.read(ROOT.resolve("docs/contracts/upstream/q-wire-event-v2-cases.json")).get("governed_definition").textValue();
+    ObjectNode manifest = (ObjectNode) Json.read(recDir.resolve("manifest.json"));
+    ((ObjectNode) manifest.get("definitions")).putObject(tool).put("templateRef", "Test-JoiningResult").put("version", "1.0.0")
+        .put("sha256", Canonical.digestOf(definition.getBytes(StandardCharsets.UTF_8)));
+    manifest.putObject("joiningDefinitions").put(tool, definition);
+    Json.write(recDir.resolve("manifest.json"), manifest);
     Recording rec = Recording.open(recDir);
     JsonNode rule = Json.read(scenario).path("rule");
     String stream = rule.path("stream").asText();
@@ -183,6 +189,13 @@ class StationRestoreTest {
           }
         }
       }
+      // one joining record a batch, on the first telemetry partition: a result of the vehicle of visit 1 or 2, some numbers left out
+      int q = s1.subscribed(InputParser.MESSAGES).get(0);
+      byte[] joined = Canonical.bytes(joining(tool, definition, b.cutId()));
+      Msg jm = Msg.record(InputParser.MESSAGES, q, 1_000_000 + b.cutId(), tool.getBytes(StandardCharsets.UTF_8), joined);
+      Routing.Rejected jr = (Routing.Rejected) rt.router.route(InputParser.read(new Inputs.Origin(InputParser.MESSAGES, q, 1_000_000 + b.cutId()), tool, joined));
+      assertEquals("outside-sample-rules", jr.body().reason().wire(), jr.body().refs().toString());
+      if (mine.contains(jr.numberStation())) feed.add(new Feed(1, jm.to(jr.numberStation()), null));
       batchRecordsEnd.add(feed.size());
       for (String t : EngineContract.STAGE1_TOPICS) for (int p : s1.subscribed(t)) {
         CutAssembler.Barrier br = new CutAssembler.Barrier(b.cutId(), new Progress.Origin(t, p), b.through(t, p), 0, null, EngineContract.idleInputs(b));
@@ -230,6 +243,11 @@ class StationRestoreTest {
     outB.addAll(after);
     assertTrue(after.stream().anyMatch(l -> l.contains("initEvidence") && l.contains("isRestored\\\":true")), "a recovered first progress carries the restore evidence");
     assertSame("stage-1 outputs, the uninterrupted run against the restored one", strip(outA), strip(outB));
+    if (mine.contains("site-019:line2:station1")) {
+      List<String> results = outA.stream().filter(l -> l.contains("forseti.joining-results|")).toList();
+      for (String want : List.of("\"state\":\"attributed\"", "\"kind\":\"coverage\"", "\"missing\":[{", "\"type\":\"progress\""))
+        assertTrue(results.stream().anyMatch(l -> l.contains(want)), want + " in " + results.size() + " joining lines");
+    }
     assertEquals(canonical(endA), canonical(b2.inspect(mine)), "stage-1 state, assembler and engine head at the end (canonical form)");
     b2.h.close();
     a.h.close();
@@ -290,6 +308,24 @@ class StationRestoreTest {
     assertEquals(canonical(endC), canonical(d2.inspect(mine)), "stage-2 state, head, open and queued evidence at the end (canonical form)");
     d2.h.close();
     c.h.close();
+  }
+
+  /** The result of cut {@code n}: every third number is never sent. */
+  static ObjectNode joining(String tool, String definition, long n) {
+    long t = 1794182400000L + 605_000 + n % 2 * 180_000 + n * 500;
+    ObjectNode v = Json.object().put("edge", "edge-line2").put("device", tool).put("birthPublishTs", 1794182400000L).put("bdSeq", 0).put("seq", (int) (n % 256));
+    Json.putSafe(v, "publishTs", t + n);
+    Json.putSafe(v, "bridgeReceivedAt", t + n);
+    v.put("definitionSha256", Canonical.digestOf(definition.getBytes(StandardCharsets.UTF_8))).put("group", "plant").put("sampleStream", "3f0c2a52-6d0e-4c55-9d0b-0a6f5f1c7a01");
+    Json.putSafe(v, "sampleSeq", n + n / 3).put("recordKind", "joining-result");
+    Map<String, Object> of = Map.of("ResultId", "R-" + n, "SequenceNumber", Long.toString(n), "IsPartial", false, "IsSimulated", false, "ResultEvaluation", 1,
+        "VehicleId", n % 2 == 0 ? "UNIT0000000000001" : "UNIT0000000000002", "JointId", "J-07", "Torque", 120.5);
+    for (JsonNode m : Json.read(definition.getBytes(StandardCharsets.UTF_8)).get("members")) {
+      ObjectNode x = Json.putSafe(v.withArray("members").addObject().put("metric", m.get("name").textValue()), "sourceTs", t);
+      x.set("type", m.get("type"));
+      x.set("value", Json.JSON.valueToTree(of.get(m.get("name").textValue())));
+    }
+    return v;
   }
 
   /** Equal lists, or the first difference in the message. */

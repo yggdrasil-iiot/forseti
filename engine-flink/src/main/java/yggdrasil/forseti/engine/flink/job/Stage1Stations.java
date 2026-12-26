@@ -368,7 +368,10 @@ public final class Stage1Stations extends AbstractStreamOperator<Out>
     if (x instanceof Row r) out(r.topic(), p, OutputRecords.rowLine(r));
     else if (x instanceof Disposition d) out(ReplayTopics.DISPOSITIONS1, p, OutputRecords.dispositionLine(d));
     else if (x instanceof QuarantineRecord q) out(ReplayTopics.QUARANTINE, p, OutputRecords.quarantineLine(q));
-    else if (x instanceof Progress.Stage1 s) { out(Stage1.WORK_RECORDS, p, OutputRecords.progressLine(s)); out(Stage1.SAMPLES, p, OutputRecords.progressLine(s)); }
+    else if (x instanceof Progress.Stage1 s) {
+      out(Stage1.WORK_RECORDS, p, OutputRecords.progressLine(s)); out(Stage1.SAMPLES, p, OutputRecords.progressLine(s));
+      if (rt.joins) out(Stage1.JOINING_RESULTS, p, OutputRecords.progressLine(s));
+    }
     else if (x instanceof Progress.Ledger l) out(ReplayTopics.DISPOSITIONS1, p, OutputRecords.progressLine(l));
     else throw new IllegalStateException("not a stage-1 output: " + x);
   }

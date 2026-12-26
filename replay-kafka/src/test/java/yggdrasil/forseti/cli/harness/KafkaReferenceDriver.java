@@ -343,6 +343,7 @@ public final class KafkaReferenceDriver {
 
     private static final class Stage1Job extends Job {
         final Routing router;
+        final boolean joins;
         final PartitionClock clock;
         final Map<String, StationTask> tasks = new LinkedHashMap<>();
         final Map<String, List<Progress.Origin>> required = new HashMap<>();
@@ -360,6 +361,7 @@ public final class KafkaReferenceDriver {
             this.routingDigest = routing.routingDigest();
             Stage1 stage1 = new Stage1(rules, Controls.of(null), Envelope.ONLINE);
             this.router = new Routing(rules, joining);
+            this.joins = !joining.isEmpty();
             this.clock = form == W1Form.MIN_OVER_PARTITIONS ? new PartitionClock(subscribed.get(InputParser.MESSAGES)) : null;
             Progress.InitEvidence first = null;
             for (String s : stations) {
@@ -413,7 +415,7 @@ public final class KafkaReferenceDriver {
                 if (x instanceof Row r) emit(out, r.topic(), partition, OutputRecords.rowLine(r));
                 else if (x instanceof Disposition d) emit(out, ReplayTopics.DISPOSITIONS1, partition, OutputRecords.dispositionLine(d));
                 else if (x instanceof QuarantineRecord q) emit(out, ReplayTopics.QUARANTINE, partition, OutputRecords.quarantineLine(q));
-                else if (x instanceof Progress.Stage1 p) { emit(out, Stage1.WORK_RECORDS, partition, OutputRecords.progressLine(p)); emit(out, Stage1.SAMPLES, partition, OutputRecords.progressLine(p)); }
+                else if (x instanceof Progress.Stage1 p) { emit(out, Stage1.WORK_RECORDS, partition, OutputRecords.progressLine(p)); emit(out, Stage1.SAMPLES, partition, OutputRecords.progressLine(p)); if (joins) emit(out, Stage1.JOINING_RESULTS, partition, OutputRecords.progressLine(p)); }
                 else if (x instanceof Progress.Ledger l) emit(out, ReplayTopics.DISPOSITIONS1, partition, OutputRecords.progressLine(l));
                 else throw new IllegalStateException("not a stage-1 output: " + x);
             }

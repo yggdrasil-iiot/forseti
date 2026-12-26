@@ -18,9 +18,10 @@ public final class Routing {
     public sealed interface Outcome permits Routed, Rejected {}
     public record Routed(String station, Inputs.InputRecord record) implements Outcome {}
     /** The disposition body and part of an input judged at the door: a refused one, or one of a joining device ({@link JoiningDevices}),
-     *  which is {@code accepted outside-sample-rules} when it is sound and still goes to no station; the adapter adds the key's generation and origin. {@code numberStation} is
-     *  non-null for a numbered message refused only because no member has a source time: the adapter also gives the record to that
-     *  station, where its sample number counts as delivered (S12) and nothing else happens. */
+     *  which is {@code accepted outside-sample-rules} when it is sound; the adapter adds the key's generation and origin. {@code numberStation}
+     *  non-null: the adapter also gives the record to that station, which writes no disposition for it. That is a numbered message refused
+     *  only because no member has a source time (its sample number counts as delivered, S12, and nothing else happens), and a joining record
+     *  that is sound or not understood ({@link JoiningResults}). */
     public record Rejected(Inputs.InputRecord record, String part, Disposition.Body body, String numberStation) implements Outcome {
         public Rejected(Inputs.InputRecord record, String part, Disposition.Body body) { this(record, part, body, null); }
     }
@@ -76,7 +77,8 @@ public final class Routing {
         JoiningDevices.Verdict v = joining.judge(m.device(), r.value());
         Rejected x = reject(r, Disposition.Part.MESSAGE, id, v.reason(), null);
         x.body().refs().setAll(v.refs());
-        return x;
+        if (v.reason() == Disposition.Reason.SCHEMA_INVALID) return x;   // not even its number is evidence (E30)
+        return new Rejected(r, x.part(), x.body(), rules.hierarchy().stationOf(rules.attribution().stations(), m.device()).orElseThrow());
     }
 
     private Outcome session(InputParser.Read read) {

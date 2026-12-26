@@ -21,7 +21,7 @@ import yggdrasil.forseti.cli.replay.ReplayTopics;
 import yggdrasil.forseti.core.Json;
 import yggdrasil.forseti.core.canon.Canonical;
 
-/** The ODCS data contract of the output journals ({@code schemas/forseti-journals-1.1.0.odcs.json}, built in as a byte copy), whose
+/** The ODCS data contract of the output journals ({@code schemas/forseti-journals-1.2.0.odcs.json}, built in as a byte copy), whose
  *  digest the lineage events name on every output, and the check of journal lines against it. A record is described by the contract's
  *  schema object with its topic and kind ({@code customProperties} {@code topics} and {@code recordKind}: {@code row}, {@code delete} or
  *  {@code progress}).
@@ -29,7 +29,7 @@ import yggdrasil.forseti.core.canon.Canonical;
  *  behind the engine unnoticed. {@code required} means present and not null; an object's {@code logicalTypeOptions.required} names the
  *  fields that are present, null or not. A property without a {@code logicalType} takes any value. */
 public final class JournalContract {
-    public static final String FILE = "forseti-journals-1.1.0.odcs.json";
+    public static final String FILE = "forseti-journals-1.2.0.odcs.json";
     private static final JournalContract BUILT_IN = load();
 
     private final String id, version, sha256;
