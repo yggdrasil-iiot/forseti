@@ -373,25 +373,56 @@ class Stage1PlcStampedTest {
         return s;
     }
 
-    /** S3: an open visit that expires takes samples along that are still inside the horizon; delivered again they continue their revisions. */
-    @Test void samplesThatLeaveWithAnOpenVisitKeepTheirRevisions() {
+    /** S3: an open visit expires while the horizon still admits its later samples. They keep their rows whatever is delivered again: the
+     *  same message, the same readings in another message, or another value; and they leave the state once the horizon passed. */
+    @Test void whatIsDeliveredAgainAfterAnOpenVisitExpiredKeepsItsRow() {
         Driver d = plc();
         d.roundTrip = true;
         scans(d, T, T + 3000, "V1", U1, true);
-        d.cut();
-        long late = T + H + 5000;
-        scans(d, late, late + 2000, "V1", U1, true);
-        Inputs.InputRecord recent = d.pending.get(d.pending.size() - 1);
-        d.cut(T + H + d.rules.attribution().allowedLatenessMs());
-        assertFalse(d.state.leftSamples.isEmpty(), "the visit's recent samples left with it");
-        int rows = d.outputs.size();
-        Inputs.InputRecord again = d.input(recent.origin().topic(), recent.rawValue());
-        d.cut(T + H + d.rules.attribution().allowedLatenessMs());
-        assertTrue(d.outputs.size() > rows);
-        assertFalse(d.dispositions(again).isEmpty());
-        d.cut(late + 2 * H);
-        assertTrue(d.state.leftSamples.isEmpty());
+        long counted = T + L + 60_000, after = T + H + 5000;   // inside the visit's interval J, and past its end
+        Map<Long, Inputs.InputRecord> first = new TreeMap<>();
+        for (long t : new long[] {counted, after}) { scans(d, t, t + 1000, "V1", U1, true); first.put(t, messageAt(NR1, t)); }
+        d.cut(T + H + L);
+        d.cut(T + H + L);
+        assertTrue(d.state.expired.containsKey(VisitClaim.keyOf(ref("V1"))));
+        JsonNode record = workRecord(d, "V1");
+        for (var e : first.entrySet()) {
+            long t = e.getKey();
+            JsonNode row = rowAt(d, NR1, t, "Torque");
+            assertEquals(ref("V1"), row.get("attributedTo"));
+            int rows = d.rows(Stage1.SAMPLES, sampleId(e.getValue(), "Torque")).size();
+            Inputs.InputRecord again = d.input(MSG, e.getValue().rawValue());
+            Inputs.InputRecord other = msg(d, NR1, t, "V1", U1, true);
+            d.cut(T + H + L);
+            assertEquals(Disposition.Reason.IDENTICAL_REDELIVERY, d.disposition(again, "member:Torque").body().reason());
+            same(row, d.sampleRow(other, "Torque"));
+            Inputs.InputRecord changed = msg(d, NR1, t, "V1", U1, true, tweak(NR1, "Torque", m -> m.put("value", 3.25)));
+            d.cut(T + H + L);
+            assertEquals(rows, d.rows(Stage1.SAMPLES, sampleId(e.getValue(), "Torque")).size(), "the first row stays");
+            assertEquals("quarantined", d.sampleRow(changed, "Torque").get("state").asText());
+        }
+        same(record, workRecord(d, "V1"));
+        d.cut(after + 2 * H);
+        assertTrue(d.state.samples.isEmpty());
         assertEquals(0, Stage1OccupancyJoinTest.chains(d).get(0));
+    }
+
+    /** S3: a later visit whose first snapshot comes after an open visit expired takes none of the samples the expired one held. */
+    @Test void aLateNextVisitTakesNothingFromAnExpiredOne() {
+        Driver d = plc();
+        d.roundTrip = true;
+        scans(d, T, T + 3000, "V1", U1, true);
+        long t = T + L + 60_000;
+        msg(d, NR1, t, "V2", U2, true, tweak(NR1, "VisitPresent", m -> m.put("uaStatusCode", 0x80000000L).put("quality", 0)));
+        d.cut(T + H + L);
+        d.cut(T + H + L);
+        JsonNode row = rowAt(d, NR1, t, "Torque"), record = workRecord(d, "V1");
+        assertEquals(ref("V1"), row.get("attributedTo"));
+        Inputs.InputRecord late = msg(d, NR1, t - 1000, "V2", U2, true);
+        d.cut(T + H + L);
+        same(row, rowAt(d, NR1, t, "Torque"));
+        same(record, workRecord(d, "V1"));
+        assertEquals(ref("V2"), d.sampleRow(late, "Torque").get("attributedTo"));
     }
 
     /** Two valid snapshots of one equipment and sourceTs, one present and one absent: neither ends the visit, in either arrival order. */

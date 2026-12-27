@@ -38,8 +38,9 @@ import yggdrasil.forseti.core.segment.TrackedMap;
 public final class Stage1State {
     /** 2: sample numbers (S12) and the kept start witnesses (P4). 3: samples fixed by an expired visit, and whether its arrival was valid (S3).
      *  4: joining records (S13) and the unit of an expired visit. 5: the numbers of joining records no longer kept (S13). 6: the revision
-     *  chains of samples and dispositions hold only what can still change, and the samples that left early (S3). A state of an earlier version lacks them, so it is refused, not reinterpreted. */
-    public static final int VERSION = 6;
+     *  chains of samples and dispositions hold only what can still change, and the samples that left early (S3).
+     *  7: the samples of an expired plc-stamped visit stay, fixed, while the horizon admits them (S3). A state of an earlier version lacks them, so it is refused, not reinterpreted. */
+    public static final int VERSION = 7;
     /** Segment kinds (see "Segments" below). */
     static final String HEAD = Segments.HEAD, DELIVERIES = "deliveries", ADMISSION = "admission", SESSIONS = "sessions", DEADLINES = "deadlines", EXPIRED = "expired", SAMPLES = "samples", MEASUREMENTS = "measurements", MESSAGES = "messages",
         SNAPSHOTS = "snapshots", NUMBERS = "numbers", QUARANTINED = "quarantined", REV_WORK_RECORDS = "rev.work-records", REV_SAMPLES = "rev.samples",
@@ -196,7 +197,7 @@ public final class Stage1State {
         /** The sample number of its message, null for Q-wire v1. */
         Inputs.SampleNumber number;
         boolean idConflict;
-        /** Counted by the work record of a visit that has expired: the record stays (S3), so its row does too. */
+        /** Counted by the work record of a visit that has expired, or under plc-stamped attributed to it: the record stays (S3), so its row does too. */
         boolean fixed;
         ObjectNode row;
         Sample(ObjectNode sampleId, String device, String metric, String memberKey, Long sourceTs, Long status, JsonNode value, JsonNode active,

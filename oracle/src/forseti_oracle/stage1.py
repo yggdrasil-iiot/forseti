@@ -569,7 +569,7 @@ class Result:
     visits: dict                    # station -> [Visit]
     quarantine: list                # Delivery of conflicting inputs
     sample_digests: dict = field(default_factory=dict)   # key JSON -> bodyDigest of the sample row (see row_digest)
-    counted: dict = field(default_factory=dict)          # visit key JSON -> the samples its work record counts (occupancy-join)
+    counted: dict = field(default_factory=dict)          # visit key JSON -> the samples its work record counts (plc-stamped: every one it took)
     joining_results: dict = field(default_factory=dict)  # key JSON -> body (S13)
 
 
@@ -854,6 +854,12 @@ class Stage1:
                     if later[0] not in views:
                         views[later[0]] = known(later[0] - 1, later[1])
                     v.then = views[later[0]]
+                if v.fixed is not None:     # and so do its record and the rows of its samples, whatever comes later (S3)
+                    first = next((x for x in ((c, admission(c, station)) for c in sorted({d.cut for d in deliveries}))
+                                  if x[1] is not None and x[1] >= v.fixed[0]), None)
+                    r = None if first is None else self._before(station, first, deliveries, admission)
+                    if r is not None and key_text(v.ref) in r.work_records:
+                        held[key_text(v.ref)] = (v.retraction, r.work_records[key_text(v.ref)], r.counted[key_text(v.ref)])
             self.attribute(station, ss, vs, dev_sessions, occ_visits)
             fixed = {k: row for x in held.values() for k, row in x[2].items()}
             if fixed:       # what an expired visit's record counts stays with it, and counts for no other visit
@@ -882,7 +888,9 @@ class Stage1:
                 if key_text(v.ref) in held:
                     work[key_text(v.ref)] = held[key_text(v.ref)][1]
                     continue
-                if self.mode != "plc-stamped":
+                if self.mode == "plc-stamped":
+                    counted[key_text(v.ref)] = {s.skey: s.row for s in by_candidate.get(id(v), [])}
+                else:
                     lo, hi = self.interval_j(v, W)
                     counted[key_text(v.ref)] = {s.skey: s.row for s in by_candidate.get(id(v), []) if lo <= s.ts < hi
                                                 and (s.row["state"] == "attributed" or s.row["reason"] == "bad-quality")}
