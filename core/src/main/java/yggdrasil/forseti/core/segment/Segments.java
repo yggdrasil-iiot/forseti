@@ -61,7 +61,7 @@ public final class Segments {
 
     /** A stored segment, checked against its id and the version. */
     public static JsonNode read(String id, byte[] b) {
-        JsonNode n = Json.read(b);
+        JsonNode n = Json.readStored(b);
         if (!n.path("segmentVersion").isIntegralNumber() || n.get("segmentVersion").intValue() != VERSION)
             throw new IllegalArgumentException("segment " + id + ": version " + n.path("segmentVersion") + " is not " + VERSION);
         if (!id.equals(n.path("segment").asText(null))) throw new IllegalArgumentException("segment " + id + " is stored as " + n.path("segment"));
