@@ -123,4 +123,35 @@ class ThetaRetryTest {
     assertFalse(FlinkRun.selftestRefusal(run, run, null, 1));
     assertFalse(FlinkRun.selftestRefusal(null, run, theta, 1));
   }
+
+  /** scripts/check-theta-selftest.py on the reasons the adapter records: after the self-test's own refusal an attempt may miss the kill
+   *  window or be refused for real, and for nothing else. */
+  @Test void theSelfTestCheckAllowsOnlyWhatCanHappenOnItsOwn() throws Exception {
+    String selftest = FlinkRun.THETA_REFUSAL + "site-019:line2:station3: self-test refusal (selftestRefusal) at cut 0/0", real = FlinkRun.THETA_REFUSAL + REFUSAL;
+    String missed = "theta: a checkpoint completed between batch 50 and the kill (before 28, on disk 29)";
+    assertTrue(check(0, 2, selftest).contains("attempt 2 valid"));
+    assertTrue(check(0, 3, selftest, missed).contains("attempt 2 invalid (a checkpoint completed before the kill), attempt 3 valid"));
+    assertTrue(check(0, 3, selftest, real).contains("attempt 2 invalid (a real refusal), attempt 3 valid"));
+    check(1, 2, real);                                  // the self-test never ran
+    check(1, 2, missed);
+    check(1, 3, selftest, selftest);                    // it must apply to the first attempt only
+    check(1, 3, selftest, real + "; and more");
+    check(1, 3, selftest, "stage2: not RUNNING within PT2M");
+    check(1, 2, selftest, real);                        // the valid attempt is not the next one
+  }
+
+  /** Runs the check on a report whose run has these invalid attempts and then the valid one; returns what it prints. */
+  String check(int exit, int valid, String... invalid) throws Exception {
+    ObjectNode report = Json.object(), x = report.putObject("control").putArray("thetaFindings").addObject();
+    x.put("run", "stage2-early@restart-21").put("attempt", valid).put("findings", "J-PROGRESS-ORDER 58");
+    for (int i = 0; i < invalid.length; i++) x.withArray("invalidAttempts").addObject().put("attempt", i + 1).put("reason", invalid[i]);
+    Path f = work.resolve("report.json"), root = Path.of("").toAbsolutePath();
+    Json.write(f, report);
+    if (!Files.isDirectory(root.resolve("scripts"))) root = root.getParent();
+    Process p = new ProcessBuilder(System.getProperty("forseti.python", "python"), "-I", root.resolve("scripts/check-theta-selftest.py").toString(), f.toString(),
+        "stage2-early@restart-21").redirectErrorStream(true).start();
+    String text = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+    assertEquals(exit, p.waitFor(), text);
+    return text;
+  }
 }
