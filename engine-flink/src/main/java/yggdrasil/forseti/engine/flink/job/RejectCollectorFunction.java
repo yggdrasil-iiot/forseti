@@ -24,7 +24,6 @@ import yggdrasil.forseti.core.input.InputParser;
 import yggdrasil.forseti.core.input.Inputs;
 import yggdrasil.forseti.core.journal.Disposition;
 import yggdrasil.forseti.core.journal.Progress;
-import yggdrasil.forseti.core.journal.Revisions;
 import yggdrasil.forseti.core.stage1.Routing;
 import yggdrasil.forseti.core.stage2.Incidents;
 
@@ -33,20 +32,20 @@ import yggdrasil.forseti.core.stage2.Incidents;
  * {@code forseti.dispositions-stage2} (stage 2), run at parallelism 1. It receives the inputs its router refused and every barrier its
  * router consumed, holds the inputs in its core {@link CutAssembler} (required set: every subscribed raw telemetry, session and occupancy
  * partition at stage 1, the six incident partitions at stage 2; every barrier counts, whatever its {@code idleInputs}) and, when a cut
- * closes, writes the disposition rows of the cut's refused inputs in origin order (one revision per body change) and its ledger
- * progress. The refusal is derived again from the held input's bytes with the same core door the router used ({@link Routing} at stage 1,
+ * closes, writes the disposition rows of the cut's refused inputs in origin order (revision 1: a refused input is judged once, so nothing
+ * is remembered of it) and its ledger progress. The refusal is derived again from the held input's bytes with the same core door the router used ({@link Routing} at stage 1,
  * {@link Incidents#door} at stage 2), so only the record is held. Stage 1 reads {@code forseti.recovery-control} at its initialization
  * and its first progress carries {@code initEvidence}; stage 2 never skips and carries none. State: one versioned entry in operator state.
  */
 public final class RejectCollectorFunction extends ProcessFunction<Msg, Out> implements CheckpointedFunction {
   private static final long serialVersionUID = 1L;
-  public static final int STATE_VERSION = 1, PARTITION = 6;
+  /** 2: without the revisions of the refused inputs. */
+  public static final int STATE_VERSION = 2, PARTITION = 6;
   private final JobSettings settings;
   private final int stage;
   private transient JobSettings.Runtime rt;
   private transient ListState<byte[]> stored;
   private transient CutAssembler<Inputs.InputRecord> cuts;
-  private transient Revisions revisions;
   private transient Progress.InitEvidence init;
 
   public RejectCollectorFunction(JobSettings settings, int stage) {
@@ -67,9 +66,8 @@ public final class RejectCollectorFunction extends ProcessFunction<Msg, Out> imp
       JsonNode n = Json.read(b);
       if (n.path("rejectCollectorStateVersion").intValue() != STATE_VERSION) throw new IllegalArgumentException("reject collector state version " + n.path("rejectCollectorStateVersion"));
       cuts = CutAssembler.fromJson(n.get("assembler"), InputCodec::decode);
-      revisions = Revisions.fromJson(n.get("revisions"));
     }
-    if (cuts == null) { cuts = new CutAssembler<>(null, required, false); revisions = new Revisions(); }
+    if (cuts == null) cuts = new CutAssembler<>(null, required, false);
     if (!cuts.required().equals(required)) throw new IllegalStateException("reject collector " + stage + ": restored required barriers " + cuts.required());
     if (stage == 2) { init = null; return; }
     int attempt = getRuntimeContext().getTaskInfo().getAttemptNumber();
@@ -88,7 +86,6 @@ public final class RejectCollectorFunction extends ProcessFunction<Msg, Out> imp
   @Override public void snapshotState(FunctionSnapshotContext context) throws Exception {
     ObjectNode n = Json.object().put("rejectCollectorStateVersion", STATE_VERSION).put("stage", stage);
     n.set("assembler", cuts.toJson(InputCodec::encode));
-    n.set("revisions", revisions.toJson());
     stored.update(List.of(Canonical.bytes(n)));
   }
 
@@ -126,8 +123,7 @@ public final class RejectCollectorFunction extends ProcessFunction<Msg, Out> imp
         body = x.body();
       }
       Disposition.Key key = new Disposition.Key(g, r.origin().topic(), r.origin().partition(), r.origin().offset(), part);
-      Optional<Revisions.Emission> em = revisions.next(g, key.toJson(), body.digest());
-      if (em.isPresent()) emit(out, OutputRecords.dispositionLine(new Disposition(key, body, em.get().revision())));
+      emit(out, OutputRecords.dispositionLine(new Disposition(key, body, 1)));
     }
     emit(out, OutputRecords.progressLine(new Progress.Ledger(g, stage, PARTITION, null, c.cutId(), 0, c.barrierRefs(), c.mergedCutIds(), c.restartEpoch(),
         c.recoveryRef(), init)));

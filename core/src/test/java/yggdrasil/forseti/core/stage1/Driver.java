@@ -52,6 +52,38 @@ final class Driver {
     /** Whether the shadow is checked after every step (else at every cut close). */
     boolean shadowEveryStep = true;
 
+    private final Map<String, Long> revisions = new HashMap<>();
+    private int checked;
+
+    /** Every row and disposition continues its key's revisions from 1. */
+    private void checkRevisions() {
+        if (checked > outputs.size()) checked = 0;   // a test cleared the outputs
+        for (; checked < outputs.size(); checked++) {
+            String k;
+            long rev;
+            if (outputs.get(checked) instanceof Row r) { k = r.topic() + Canonical.utf8(Canonical.bytes(r.logicalKey())); rev = r.envelope().revision(); }
+            else if (outputs.get(checked) instanceof Disposition x) { k = Canonical.utf8(Canonical.bytes(x.key().toJson())); rev = x.revision(); }
+            else continue;
+            if (rev != revisions.getOrDefault(k, 0L) + 1) throw new AssertionError(k + ": revision " + rev + " after " + revisions.get(k));
+            revisions.put(k, rev);
+        }
+    }
+    /** The sample and disposition chains hold exactly what can still get a revision. */
+    private void checkChains() {
+        Set<String> rows = new HashSet<>(state.samples.keySet()), kept = new HashSet<>(), known = new HashSet<>();
+        for (String k : state.leftSamples.keySet()) if (!rows.add(k)) throw new AssertionError("left and kept: " + k);
+        state.sampleRows.forEachKey((g, k) -> kept.add(k));
+        if (!kept.equals(rows)) throw new AssertionError(kept.size() + " sample chains, " + rows.size() + " samples kept or left early");
+        state.deliveries.values().forEach(o -> o.list.forEach(x -> known.add(chainKey(x.origin, x.part()))));
+        state.sessions.values().forEach(x -> x.list.forEach(y -> known.add(chainKey(y.origin(), Disposition.Part.EVENT))));
+        state.samples.values().forEach(x -> known.add(chainKey(x.origin, Disposition.Part.member(x.metric))));
+        state.snapshots.values().forEach(x -> x.identitySamples().fieldNames().forEachRemaining(m -> known.add(chainKey(x.origin(), Disposition.Part.member(m)))));
+        state.dispositions.forEachKey((g, k) -> { if (!known.contains(k)) throw new AssertionError("nothing can revise " + k); });
+    }
+    private String chainKey(Inputs.Origin o, String part) {
+        return Canonical.utf8(Canonical.bytes(new Disposition.Key(state.generation(), o.topic(), o.partition(), o.offset(), part).toJson()));
+    }
+
     static SegmentShadow<Stage1State> shadow() { return new SegmentShadow<>(Stage1State::drainChanged, Stage1State::segments, Stage1State::fromSegments, Stage1State::toJson); }
 
     Driver(RuleSet rules, String station) { this(rules, station, NegativeControls.NONE); }
@@ -94,6 +126,7 @@ final class Driver {
         state = res.state();
         outputs.addAll(res.outputs());
         if (shadow != null) shadow.step(state);
+        checkRevisions();
         return res.outputs();
     }
 
@@ -124,6 +157,8 @@ final class Driver {
         state = res.state();
         outputs.addAll(res.outputs());
         if (shadow != null) shadow.step(state, shadowEveryStep || e instanceof Events.CutClose);
+        checkRevisions();
+        if (e instanceof Events.CutClose) checkChains();
     }
 
     /** Feeds a recording directory cut by cut (its manifest batches), every topic but incidents. */

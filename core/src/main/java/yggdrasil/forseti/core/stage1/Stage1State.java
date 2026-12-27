@@ -7,7 +7,9 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.*;
 import yggdrasil.forseti.core.Json;
+import yggdrasil.forseti.core.input.InputParser;
 import yggdrasil.forseti.core.input.Inputs;
+import yggdrasil.forseti.core.journal.Disposition;
 import yggdrasil.forseti.core.journal.Envelope;
 import yggdrasil.forseti.core.journal.Progress;
 import yggdrasil.forseti.core.journal.Revisions;
@@ -29,17 +31,19 @@ import yggdrasil.forseti.core.segment.TrackedMap;
  *  <li>{@code numbers} (S12): the sample numbers delivered per device, empty while the wire is Q-wire v1;</li>
  *  <li>{@code joined} (S13): every joining record, one entry per number and content, until its time is past; {@code joinedNumbers}: the
  *      numbers of those that left or came late, per stream;</li>
+ *  <li>{@code leftSamples}: the samples that left while the same message would still be admitted, with the time it is judged by (S3);</li>
  *  <li>{@code quarantined}: origins already written to the quarantine;</li>
  *  <li>{@code deadlines}, the four revision chains (work records, samples, dispositions, joining results), {@code lastW1}, {@code admissionW},
  *      {@code progressCount} and the init evidence of the next first progress.</li></ul> */
 public final class Stage1State {
     /** 2: sample numbers (S12) and the kept start witnesses (P4). 3: samples fixed by an expired visit, and whether its arrival was valid (S3).
-     *  4: joining records (S13) and the unit of an expired visit. 5: the numbers of joining records no longer kept (S13). A state of an earlier version lacks them, so it is refused, not reinterpreted. */
-    public static final int VERSION = 5;
+     *  4: joining records (S13) and the unit of an expired visit. 5: the numbers of joining records no longer kept (S13). 6: the revision
+     *  chains of samples and dispositions hold only what can still change, and the samples that left early (S3). A state of an earlier version lacks them, so it is refused, not reinterpreted. */
+    public static final int VERSION = 6;
     /** Segment kinds (see "Segments" below). */
     static final String HEAD = Segments.HEAD, DELIVERIES = "deliveries", ADMISSION = "admission", SESSIONS = "sessions", DEADLINES = "deadlines", EXPIRED = "expired", SAMPLES = "samples", MEASUREMENTS = "measurements", MESSAGES = "messages",
         SNAPSHOTS = "snapshots", NUMBERS = "numbers", QUARANTINED = "quarantined", REV_WORK_RECORDS = "rev.work-records", REV_SAMPLES = "rev.samples",
-        REV_DISPOSITIONS = "rev.dispositions", JOINED = "joined", JOINED_NUMBERS = "joined-numbers", REV_JOINING = "rev.joining-results";
+        REV_DISPOSITIONS = "rev.dispositions", JOINED = "joined", JOINED_NUMBERS = "joined-numbers", LEFT_SAMPLES = "left-samples", REV_JOINING = "rev.joining-results";
 
     final long generation;
     final String station;
@@ -68,6 +72,8 @@ public final class Stage1State {
     final TrackedMap<JoiningResults.Joined> joined = TrackedMap.bucketed((k, x) -> JOINED + "/" + Segments.token(x.device()) + "/" + Segments.visitBucket(x.time()), dirty);
     /** Bucketed by device: a stream's sets of numbers are ranges, few as long as few numbers are missing. */
     final TrackedMap<JoiningResults.Numbers> joinedNumbers = TrackedMap.bucketed((k, x) -> JOINED_NUMBERS + "/" + Segments.token(x.device), dirty);
+    /** By sampleId: samples no longer kept whose row the same message, delivered again, could still change. */
+    final TrackedMap<LeftSample> leftSamples = TrackedMap.bucketed((k, x) -> LEFT_SAMPLES + "/" + Segments.token(x.device()) + "/" + Segments.timeBucket(x.time()), dirty);
     /** Not state, as {@link #joinedCause}: the late records since the last cut close. */
     final List<JoiningResults.Late> lateJoined = new ArrayList<>();
     /** Not state: what the last joining rows were made of ({@link Stage1}), so an unchanged station is not computed again; null: compute. */
@@ -185,7 +191,8 @@ public final class Stage1State {
         final JsonNode value, active;
         final Inputs.Origin origin;
         final String payloadDigest, digestRule;
-        final boolean replay;
+        /** The time S3 judges its admission by: its {@code sourceTs}, or without one the largest of its message. */
+        final long time;
         /** The sample number of its message, null for Q-wire v1. */
         Inputs.SampleNumber number;
         boolean idConflict;
@@ -193,13 +200,14 @@ public final class Stage1State {
         boolean fixed;
         ObjectNode row;
         Sample(ObjectNode sampleId, String device, String metric, String memberKey, Long sourceTs, Long status, JsonNode value, JsonNode active,
-               Inputs.Origin origin, String payloadDigest, String digestRule, boolean replay, Inputs.SampleNumber number) {
+               Inputs.Origin origin, String payloadDigest, String digestRule, long time, Inputs.SampleNumber number) {
             this.number = number;
             this.sampleId = sampleId; this.device = device; this.metric = metric; this.memberKey = memberKey; this.sourceTs = sourceTs; this.status = status;
-            this.value = value; this.active = active; this.origin = origin; this.payloadDigest = payloadDigest; this.digestRule = digestRule; this.replay = replay;
+            this.value = value; this.active = active; this.origin = origin; this.payloadDigest = payloadDigest; this.digestRule = digestRule; this.time = time;
         }
         boolean finite() { return !value.isDouble() || Double.isFinite(value.doubleValue()); }
     }
+    record LeftSample(String device, long time) {}
     /** One measurement triple {@code (device, metric, sourceTs)}: the samples that carry it and the visit its coverage counts for. */
     static final class Measurement {
         final String device, metric;
@@ -232,6 +240,35 @@ public final class Stage1State {
 
     static String originKey(Inputs.Origin o) { return o.topic() + "/" + o.partition() + "/" + o.offset(); }
 
+    // -------------------------------------------------------------------------------------------------------- revision chains
+
+    /** Whether a later input can still revise a disposition: only while the state holds the delivery it judges. {@code part} and
+     *  {@code identity} are the disposition's. */
+    boolean revisable(Inputs.Origin o, String part, JsonNode identity) {
+        String k = VisitClaim.text(identity);
+        switch (o.topic()) {
+            case InputParser.OCCUPANCY: {
+                Occupancy x = deliveries.get(k);
+                return x != null && x.list.stream().anyMatch(d -> d.origin.equals(o) && d.part().equals(part));
+            }
+            case InputParser.SESSIONS: {
+                Session x = sessions.get(k);
+                return x != null && x.list.stream().anyMatch(d -> d.origin().equals(o));
+            }
+            default: {
+                if (Disposition.Part.MESSAGE.equals(part)) return false;
+                Sample x = samples.get(k);
+                if (x != null && x.origin.equals(o)) return true;
+                Snapshot y = snapshots.isEmpty() ? null : snapshots.get(PlcStamped.messageKey((ObjectNode) identity));
+                return y != null && y.origin().equals(o) && y.identitySamples().has(identity.path("metric").asText());
+            }
+        }
+    }
+    /** Forgets a disposition's revision once nothing can revise it. */
+    void settleDisposition(Inputs.Origin o, String part, JsonNode identity) {
+        if (!revisable(o, part, identity)) dispositions.forget(generation, new Disposition.Key(generation, o.topic(), o.partition(), o.offset(), part).toJson());
+    }
+
     // ---------------------------------------------------------------------------------------------------------------- JSON
 
     public ObjectNode toJson() {
@@ -260,6 +297,8 @@ public final class Stage1State {
         joined.forEach((k, x) -> jn.set(k, joinedJson(x)));
         ObjectNode ju = n.putObject("joinedNumbers");
         joinedNumbers.forEach((k, x) -> ju.set(k, joinedNumbersJson(x)));
+        ObjectNode ls = n.putObject("leftSamples");
+        leftSamples.forEach((k, x) -> ls.set(k, leftSampleJson(x)));
         ArrayNode q = n.putArray("quarantined");
         quarantined.keySet().forEach(q::add);
         n.set("deadlines", deadlines.toJson());
@@ -313,11 +352,12 @@ public final class Stage1State {
         e.set("value", value(x.value));
         e.set("active", x.active);
         e.set("origin", origin(x.origin));
-        e.put("payloadDigest", x.payloadDigest).put("digestRule", x.digestRule).put("replay", x.replay).put("idConflict", x.idConflict).put("fixed", x.fixed);
+        Json.putSafe(e.put("payloadDigest", x.payloadDigest).put("digestRule", x.digestRule), "time", x.time).put("idConflict", x.idConflict).put("fixed", x.fixed);
         e.set("row", x.row == null ? NullNode.getInstance() : x.row);
         putNumber(e, x.number);
         return e;
     }
+    private static ObjectNode leftSampleJson(LeftSample x) { return Json.putSafe(Json.object().put("device", x.device()), "time", x.time()); }
     /** The number as {@code number {stream, seq}}; nothing for a v1 message. */
     private static void putNumber(ObjectNode e, Inputs.SampleNumber n) { if (n != null) Json.putSafe(e.putObject("number").put("stream", n.stream()), "seq", n.seq()); }
     private static Inputs.SampleNumber getNumber(JsonNode v) {
@@ -418,7 +458,7 @@ public final class Stage1State {
             JsonNode v = e.getValue();
             Sample x = new Sample((ObjectNode) v.get("sampleId"), Json.text(v, "device"), Json.text(v, "metric"), Json.text(v, "memberKey"), getLong(v, "sourceTs"),
                 getLong(v, "status"), unvalue(v.get("value")), v.get("active"), origin(v.get("origin")), Json.text(v, "payloadDigest"), Json.text(v, "digestRule"),
-                v.get("replay").booleanValue(), getNumber(v));
+                Json.safeLong(v.get("time"), "time", Json.NON_NEGATIVE), getNumber(v));
             x.idConflict = v.get("idConflict").booleanValue();
             x.fixed = v.get("fixed").booleanValue();
             x.row = v.get("row").isNull() ? null : (ObjectNode) longs(v.get("row"));
@@ -469,6 +509,8 @@ public final class Stage1State {
                 JoiningResults.NumberSet.fromJson(v.get("notUnderstood")), JoiningResults.NumberSet.fromJson(v.get("late")),
                 JoiningResults.NumberSet.fromJson(v.get("sequences"))));
         });
+        n.get("leftSamples").fields().forEachRemaining(e -> st.leftSamples.put(e.getKey(),
+            new LeftSample(Json.text(e.getValue(), "device"), Json.safeLong(e.getValue().get("time"), "time", Json.NON_NEGATIVE))));
         n.get("quarantined").forEach(k -> st.quarantined.put(k.textValue(), Boolean.TRUE));
         st.bind(DeadlineIndex.fromJson(n.get("deadlines")), Revisions.fromJson(n.get("revisions").get("workRecords")),
             Revisions.fromJson(n.get("revisions").get("samples")), Revisions.fromJson(n.get("revisions").get("dispositions")),
@@ -498,6 +540,7 @@ public final class Stage1State {
      *  numbers/<device>/t<at / 10 s>             sample numbers (S12), by their first message's time
      *  joined/<device>/t<time / 10 min>          joining records (S13), by the time their metrics carry
      *  joined-numbers/<device>                   the numbers of joining records no longer kept (S13), per stream
+     *  left-samples/<device>/t<time / 10 s>      samples no longer kept whose row could still change (S3)
      *  quarantined/<partition token>/o<offset / 64>          origins already quarantined
      *  rev.work-records/<generation>/h<hash % 64>             the work-record revision chain, by visitRef hash
      *  rev.samples/<generation>/<device>/t<publishTs / 10 s>  the sample revision chain, by sampleId device and publishTs
@@ -528,7 +571,7 @@ public final class Stage1State {
         ids.addAll(deliveries.segmentIds()); ids.addAll(admissionVisits.segmentIds()); ids.addAll(sessions.segmentIds());
         for (DeadlineIndex.Deadline d : deadlines.all()) ids.add(DEADLINES + "/" + Segments.visitBucket(d.deadline()));
         ids.addAll(expired.segmentIds()); ids.addAll(samples.segmentIds()); ids.addAll(measurements.segmentIds()); ids.addAll(messages.segmentIds());
-        ids.addAll(snapshots.segmentIds()); ids.addAll(numbers.segmentIds()); ids.addAll(quarantined.segmentIds()); ids.addAll(joined.segmentIds()); ids.addAll(joinedNumbers.segmentIds());
+        ids.addAll(snapshots.segmentIds()); ids.addAll(numbers.segmentIds()); ids.addAll(quarantined.segmentIds()); ids.addAll(joined.segmentIds()); ids.addAll(joinedNumbers.segmentIds()); ids.addAll(leftSamples.segmentIds());
         ids.addAll(workRecordSegments.segmentIds()); ids.addAll(sampleRowSegments.segmentIds()); ids.addAll(dispositionSegments.segmentIds());
         ids.addAll(joiningRowSegments.segmentIds());
         return ids;
@@ -562,6 +605,7 @@ public final class Stage1State {
             case NUMBERS: n = Segments.entries(id, numbers.entries(id), Stage1State::numberJson); break;
             case JOINED: n = Segments.entries(id, joined.entries(id), Stage1State::joinedJson); break;
             case JOINED_NUMBERS: n = Segments.entries(id, joinedNumbers.entries(id), Stage1State::joinedNumbersJson); break;
+            case LEFT_SAMPLES: n = Segments.entries(id, leftSamples.entries(id), Stage1State::leftSampleJson); break;
             case QUARANTINED: {
                 SortedMap<String, Boolean> m = quarantined.entries(id);
                 if (m.isEmpty()) return null;
@@ -609,7 +653,7 @@ public final class Stage1State {
         byte[] h = segments.get(HEAD);
         if (h == null) throw new IllegalArgumentException("stage-1 segments without a head");
         ObjectNode n = ((ObjectNode) Segments.read(HEAD, h).get("state")).deepCopy();
-        ObjectNode d = Json.object(), av = Json.object(), ss = Json.object(), ex = Json.object(), s = Json.object(), m = Json.object(), msg = Json.object(), sn = Json.object(), nb = Json.object(), jn = Json.object(), ju = Json.object();
+        ObjectNode d = Json.object(), av = Json.object(), ss = Json.object(), ex = Json.object(), s = Json.object(), m = Json.object(), msg = Json.object(), sn = Json.object(), nb = Json.object(), jn = Json.object(), ju = Json.object(), ls = Json.object();
         ArrayNode dl = Json.JSON.createArrayNode();
         ObjectNode wr = Json.object(), sr = Json.object(), dr = Json.object(), jr = Json.object();
         TreeSet<String> q = new TreeSet<>();
@@ -630,6 +674,7 @@ public final class Stage1State {
                 case NUMBERS: merge(nb, seg, id); break;
                 case JOINED: merge(jn, seg, id); break;
                 case JOINED_NUMBERS: merge(ju, seg, id); break;
+                case LEFT_SAMPLES: merge(ls, seg, id); break;
                 case QUARANTINED: seg.get("entries").forEach(x -> { if (!q.add(x.textValue())) throw new IllegalArgumentException("quarantined " + x + " in two segments"); }); break;
                 case REV_WORK_RECORDS: ChainSegments.merge(wr, seg); break;
                 case REV_SAMPLES: ChainSegments.merge(sr, seg); break;
@@ -639,7 +684,7 @@ public final class Stage1State {
             }
         }
         n.set("deliveries", d); n.set("admissionVisits", av); n.set("sessions", ss); n.set("deadlines", dl);
-        n.set("expired", ex); n.set("samples", s); n.set("measurements", m); n.set("messages", msg); n.set("snapshots", sn); n.set("numbers", nb); n.set("joined", jn); n.set("joinedNumbers", ju);
+        n.set("expired", ex); n.set("samples", s); n.set("measurements", m); n.set("messages", msg); n.set("snapshots", sn); n.set("numbers", nb); n.set("joined", jn); n.set("joinedNumbers", ju); n.set("leftSamples", ls);
         ArrayNode qa = n.putArray("quarantined");
         q.forEach(qa::add);
         ObjectNode rev = n.putObject("revisions");

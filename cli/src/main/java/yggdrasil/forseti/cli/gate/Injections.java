@@ -947,8 +947,8 @@ final class Injections {
     }
 
     /** {@code I-23} (spec 678, planning 611): planned late samples at {@code A - H + 1}, {@code A - H}, {@code A - H - 1} after the cut whose
-     *  reported W1 is A. Online: W1 = A at the planned cut; the first two admitted, the third {@code replay-required} {@code beyond-horizon};
-     *  visit 3's {@code missingPeriods} 1 before the late batch and 0 after. {@code horizon-planned-late@replay}, run and compared on the
+     *  reported W1 is A. Online: W1 = A at the planned cut; the first two admitted, the third {@code replay-required} {@code beyond-horizon}
+     *  without a sample row; visit 3's {@code missingPeriods} 1 before the late batch and 0 after. {@code horizon-planned-late@replay}, run and compared on the
      *  locked replay recording: every deadline keeps its cut ids and is bracketed by the reported W1; the third sample {@code attributed}
      *  with cause {@code replayed}; no {@code replay-required} disposition; every timer row carries the replayed timer cause and precedes
      *  its progress. Earlier generation's rows remain, on bytes: the online journals, indexed before the replay started, are read again
@@ -981,8 +981,7 @@ final class Injections {
             }
         }
         JsonNode third = on.path("samples").path(Long.toString(holeAt - 2));
-        p.equal(1, third.size(), "online samples at holeAt - 2");
-        if (third.size() == 1) p.equal("replay-required beyond-horizon", third.get(0).path("state").asText() + " " + third.get(0).path("reason").asText(), "online state at holeAt - 2");
+        p.equal(0, third.size(), "online sample rows at holeAt - 2 (beyond the horizon: a disposition only)");
         List<String> onDisps = new ArrayList<>();
         for (JsonNode d : on.path("dispositions")) onDisps.add(d.path("disposition").asText() + " " + d.path("reason").asText());
         p.equal(List.of("replay-required beyond-horizon"), onDisps, "online non-accepted dispositions of " + on.path("device").asText() + " (holeAt - 2 only)");

@@ -470,9 +470,7 @@ class Stage1OccupancyJoinTest {
         assertEquals(Disposition.Reason.ACCEPTED, d.disposition(at, "member:Torque").body().reason());
         assertEquals(Disposition.Reason.ACCEPTED, d.disposition(above, "member:Torque").body().reason());
         assertEquals(Disposition.Reason.BEYOND_HORIZON, d.disposition(below, "member:Torque").body().reason());
-        JsonNode row = d.sampleRow(below, "Torque");
-        assertEquals("replay-required", row.get("state").asText());
-        assertEquals("beyond-horizon", row.get("reason").asText());
+        assertNull(d.sampleRow(below, "Torque"), "beyond the horizon: a disposition only");
         assertEquals("no-occupancy", d.sampleRow(at, "Torque").get("reason").asText());
     }
 
@@ -603,6 +601,53 @@ class Stage1OccupancyJoinTest {
         assertEquals("beyond-horizon", d.disposition(again, "member:Torque").body().reason().wire());
         for (Inputs.InputRecord r : List.of(counted, free)) assertEquals("occ-1", d.sampleRow(r, "Torque").get("attributedTo").get("arrivalEventId").asText());
     }
+    /** S3: what cannot change any more is not remembered, and the same message delivered again later still changes nothing. */
+    @Test void theRevisionChainsForgetWhatCannotChange() {
+        Driver d = Driver.station1();
+        d.roundTrip = true;
+        d.input(OCC, arrival("occ-1", T, U1, S1));
+        ObjectNode in = torque(d, T + 5000, 9, 20.5);
+        Inputs.InputRecord first = d.input(MSG, in);
+        d.input(OCC, departure("dep-1", T + 60_000, U1, S1, "occ-1"));
+        d.cut(T + 60_000 + H + L - 1);
+        assertEquals(List.of(1, 3), chains(d));
+        d.cut(T + 60_000 + H + L);
+        assertEquals(List.of(0, 0), chains(d));
+        Inputs.InputRecord again = d.input(MSG, in), correction = d.input(OCC, declared(arrival("occ-1", T, U1, S1), DID_NOT_OCCUR, T));
+        d.cut(T + 60_000 + H + L);
+        assertEquals("beyond-horizon", d.disposition(again, "member:Torque").body().reason().wire());
+        assertEquals("correction-beyond-horizon", d.disposition(correction, "errorDeclaration").body().reason().wire());
+        assertEquals("attributed", d.sampleRow(first, "Torque").get("state").asText());
+        assertEquals(List.of(0, 0), chains(d));
+    }
+    /** S3: a member without a source time leaves at once, but its row is remembered as long as its message would be admitted. */
+    @Test void aMemberWithoutASourceTimeIsAsOldAsItsMessage() {
+        Driver d = Driver.station1();
+        d.roundTrip = true;
+        ObjectNode in = d.message(NR1, T, member("Torque", new DoubleNode(1.0), 0, T), member("Running", com.fasterxml.jackson.databind.node.BooleanNode.TRUE, 0, null));
+        Inputs.InputRecord first = d.input(MSG, in);
+        d.cut(T);
+        assertEquals("no-source-timestamp", d.sampleRow(first, "Running").get("reason").asText());
+        assertEquals(List.of(2, 1), chains(d));
+        d.cut(T + H);
+        Inputs.InputRecord admitted = d.input(MSG, in);
+        d.cut(T + H + 1);
+        assertEquals("accepted", d.disposition(admitted, "member:Running").body().reason().wire());
+        assertEquals(1, d.rows(Stage1.SAMPLES, sampleId(first, "Running")).size());
+        assertEquals(List.of(1, 1), chains(d));
+        Inputs.InputRecord late = d.input(MSG, in);
+        d.cut(T + H + 1);
+        for (String m : List.of("Torque", "Running")) assertEquals("beyond-horizon", d.disposition(late, "member:" + m).body().reason().wire());
+        assertEquals(1, d.rows(Stage1.SAMPLES, sampleId(first, "Running")).size());
+    }
+    /** The keys of the sample and the disposition chain. */
+    static List<Integer> chains(Driver d) {
+        int[] n = new int[2];
+        d.state.sampleRows.forEachKey((g, k) -> n[0]++);
+        d.state.dispositions.forEachKey((g, k) -> n[1]++);
+        return List.of(n[0], n[1]);
+    }
+
     /** S3: what a row was when it became final stays, also when the session event it was judged by is withdrawn, or the visit is opened again, later. */
     @Test void aFinalRowKeepsTheSessionsItWasJudgedBy() {
         for (boolean closed : new boolean[] {false, true}) {

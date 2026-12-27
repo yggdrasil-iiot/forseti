@@ -19,7 +19,7 @@ class Stage1NegativeControlsTest {
     static final long H = 86_400_000;
     static final NegativeControls DROP_LATE = new NegativeControls(false, true, false, false, false, false, false, false);
 
-    /** drop-late: the sample beyond the horizon leaves without its replay-required disposition and without a row; the admitted ones keep
+    /** drop-late: the sample beyond the horizon leaves without its replay-required disposition; the admitted ones keep
      *  theirs, so their bodies match the run without the control. */
     @Test void dropLateLeavesTheBeyondHorizonSampleWithoutADisposition() {
         for (boolean control : List.of(false, true)) {
@@ -33,11 +33,10 @@ class Stage1NegativeControlsTest {
             assertEquals("no-occupancy", d.sampleRow(at, "Torque").get("reason").asText());
             if (!control) {
                 assertEquals(Disposition.Reason.BEYOND_HORIZON, d.disposition(below, "member:Torque").body().reason());
-                assertEquals("replay-required", d.sampleRow(below, "Torque").get("state").asText());
             } else {
                 assertEquals(List.of(), d.dispositions(below), "no disposition of the dropped input");
-                assertNull(d.sampleRow(below, "Torque"), "no sample row of the dropped input");
             }
+            assertNull(d.sampleRow(below, "Torque"), "no sample row of a beyond-horizon input");
         }
     }
 

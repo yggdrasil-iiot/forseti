@@ -373,6 +373,27 @@ class Stage1PlcStampedTest {
         return s;
     }
 
+    /** S3: an open visit that expires takes samples along that are still inside the horizon; delivered again they continue their revisions. */
+    @Test void samplesThatLeaveWithAnOpenVisitKeepTheirRevisions() {
+        Driver d = plc();
+        d.roundTrip = true;
+        scans(d, T, T + 3000, "V1", U1, true);
+        d.cut();
+        long late = T + H + 5000;
+        scans(d, late, late + 2000, "V1", U1, true);
+        Inputs.InputRecord recent = d.pending.get(d.pending.size() - 1);
+        d.cut(T + H + d.rules.attribution().allowedLatenessMs());
+        assertFalse(d.state.leftSamples.isEmpty(), "the visit's recent samples left with it");
+        int rows = d.outputs.size();
+        Inputs.InputRecord again = d.input(recent.origin().topic(), recent.rawValue());
+        d.cut(T + H + d.rules.attribution().allowedLatenessMs());
+        assertTrue(d.outputs.size() > rows);
+        assertFalse(d.dispositions(again).isEmpty());
+        d.cut(late + 2 * H);
+        assertTrue(d.state.leftSamples.isEmpty());
+        assertEquals(0, Stage1OccupancyJoinTest.chains(d).get(0));
+    }
+
     /** Two valid snapshots of one equipment and sourceTs, one present and one absent: neither ends the visit, in either arrival order. */
     @Test void snapshotsThatContradictEachOtherDoNotCount() {
         for (boolean absentFirst : new boolean[] {true, false}) {
