@@ -1108,3 +1108,43 @@ def test_evidence_that_comes_after_expiry_does_not_reach_an_expired_visit():
     d.input(SESSIONS, session(S1, "seq-gap", 40, {"from": T + 2000, "to": T + 3000, "missing": 1}))
     d.cut(T + 10_000 + H + L + 5000)
     assert d.plc_work("V1") == before
+
+
+@pytest.mark.parametrize("t", [T + L + 60_000, T + H + 5000])     # inside the visit's interval J, and past its end
+def test_what_is_delivered_again_after_an_open_plc_visit_expired_keeps_its_row(t):
+    d = PlcDriver()
+    d.plc_scan(T - 1000, U1, "V0", False, running=False)
+    d.plc_scans(T, T + 3000, U1, "V1")
+    sent = d.message(NR1, t, [member("Torque", 20.5, 0, t), member("Running", True, 0, t), member("UnitId", U1, 0, t),
+                              member("VisitId", "V1", 0, t), member("VisitPresent", True, 0, t)])
+    first = d.input(MESSAGES, sent)
+    d.cut(T + H + L)
+    row, record = d.sample(first, "Torque"), d.plc_work("V1")
+    assert row["attributedTo"]["visitId"] == "V1"
+    again = d.input(MESSAGES, sent)
+    other = d.plc_scan(t, U1, "V1", True)[1]
+    d.cut(T + H + L)
+    assert ("member:Torque", "duplicate", "identical-redelivery") in d.dispositions(again)
+    assert d.sample(first, "Torque") == row and d.sample(other, "Torque") == row
+    changed = d.plc_scan(t, U1, "V1", True, torque=3.25)[1]
+    d.cut(T + H + L)
+    assert d.sample(first, "Torque") == row
+    assert d.sample(changed, "Torque")["state"] == "quarantined"
+    assert d.plc_work("V1") == record
+
+
+def test_a_late_next_plc_visit_takes_nothing_from_an_expired_one():
+    d = PlcDriver()
+    d.plc_scan(T - 1000, U1, "V0", False, running=False)
+    d.plc_scans(T, T + 3000, U1, "V1")
+    t = T + L + 60_000
+    held = d.input(MESSAGES, d.message(NR1, t, [member("Torque", 20.5, 0, t), member("Running", True, 0, t), member("UnitId", U2, 0, t),
+                                                member("VisitId", "V2", 0, t), member("VisitPresent", True, BAD, t)]))
+    d.cut(T + H + L)
+    row, record = d.sample(held, "Torque"), d.plc_work("V1")
+    assert row["attributedTo"]["visitId"] == "V1"
+    late = d.plc_scan(t - 1000, U2, "V2", True, devices=(NR1,))[0]
+    d.cut(T + H + L)
+    assert d.sample(held, "Torque") == row
+    assert d.plc_work("V1") == record
+    assert d.sample(late, "Torque")["attributedTo"]["visitId"] == "V2"

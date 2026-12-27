@@ -521,8 +521,8 @@ public final class Stage1 {
         });
     }
 
-    /** S3 under plc-stamped: the visit's summary is kept so its lifecycle is never rebuilt; its samples are dropped. Its snapshots
-     *  leave by their own age (prunePlc): the equipment may have repeated the visit's IDs until just before the next visit's start. */
+    /** S3 under plc-stamped: the visit's summary is kept so its lifecycle is never rebuilt. Of its samples, those the horizon still admits
+     *  stay as they are, so the same message delivered again finds them; the others are dropped. Its snapshots leave by their own age (prunePlc): the equipment may have repeated the visit's IDs until just before the next visit's start. */
     private void expirePlc(Stage1State s, JsonNode visitRef, long w) {
         String key = VisitClaim.keyOf(visitRef);
         VisitClaim v = null;
@@ -532,7 +532,11 @@ public final class Stage1 {
         s.deadlines.cancelAll(visitRef);
         dropSamples(s, w, x -> {
             Stage1State.Measurement m = x.sourceTs == null ? null : s.measurements.get(measurementKey(x.device, x.metric, x.sourceTs));
-            return (x.row != null && visitRef.equals(x.row.get("attributedTo"))) || (m != null && key.equals(m.coverageVisit));
+            if ((x.row == null || !visitRef.equals(x.row.get("attributedTo"))) && (m == null || !key.equals(m.coverageVisit))) return false;
+            if (x.row == null || x.time < w - H) return true;
+            x.fixed = true;
+            s.samples.touch(VisitClaim.text(x.sampleId));
+            return false;
         });
     }
 
