@@ -4,10 +4,11 @@ usage: python -I scripts/check-theta-selftest.py <report.json> <run>
 
 The self-test runs control theta on one restart shard with -Dforseti.selftest.thetaRefusal=<run>, which makes the stage-2 job of that
 run's first attempt refuse at its first cut. Passes (exit 0) only when the report's theta findings show that run retried: attempt 1 is
-invalid, and its reason is the theta refusal and names the self-test; every later invalid attempt missed the kill window, because a
-periodic checkpoint completed between the batch and the kill (RestartInjector.killDuringCut); the valid attempt is the next one; the
-run did not fail; and it still has a duplicate, loss or revision-gap finding. A later attempt that is invalid for any other reason
-fails. check-control-report.py checks the control verdict itself. Prints one line either way.
+invalid, and its reason is the theta refusal and names the self-test; every later invalid attempt either missed the kill window, because
+a periodic checkpoint completed between the batch and the kill (RestartInjector.killDuringCut), or was refused by stage 2 because the
+evidence topics really disagreed (Stage2Stations.requireAgreement), which is what the retry is for; the valid attempt is the next one;
+the run did not fail; and it still has a duplicate, loss or revision-gap finding. A later attempt that is invalid for any other reason,
+the self-test's own refusal included, fails. check-control-report.py checks the control verdict itself. Prints one line either way.
 """
 import json
 import re
@@ -17,6 +18,9 @@ THETA_REFUSAL = "theta: stage 2 refused disagreeing evidence topics before the g
 SELFTEST = "self-test refusal (selftestRefusal)"
 # RestartInjector's reason for a kill that came after the next checkpoint. That checkpoint is periodic, so the self-test cannot rule it out.
 MISSED_WINDOW = re.compile(r"theta: a checkpoint completed between batch \d+ and the kill \(before (?:\d+|null), on disk \d+\)")
+# Stage2Stations.requireAgreement on a torn publication. Where the kill lands decides whether it happens, so it can hit any attempt.
+REAL_REFUSAL = re.compile(re.escape(THETA_REFUSAL) + r", not a finding \(owner decision 2026-12-17\): "
+                          r"\S+: the evidence topics disagree on cut \d+/\d+ merged \[[\d, ]*\]/\[[\d, ]*\]")
 
 
 def main(path, run):
@@ -41,8 +45,8 @@ def main(path, run):
             problems.append(f"invalid attempt {a.get('attempt')}, {no} expected")
         if no == 1 and (not reason.startswith(THETA_REFUSAL) or SELFTEST not in reason):
             problems.append(f"invalid attempt 1 reason {reason!r}, the self-test refusal expected")
-        if no > 1 and not MISSED_WINDOW.fullmatch(reason):
-            problems.append(f"invalid attempt {no} reason {reason!r}, only a missed kill window allowed")
+        if no > 1 and not MISSED_WINDOW.fullmatch(reason) and not REAL_REFUSAL.fullmatch(reason):
+            problems.append(f"invalid attempt {no} reason {reason!r}, only a missed kill window or a real refusal allowed")
     valid = max(len(invalid), 1) + 1
     if x.get("attempt") != valid:
         problems.append(f"valid attempt {x.get('attempt')}, {valid} expected")
@@ -53,8 +57,9 @@ def main(path, run):
     if problems:
         print(f"theta self-test {run}: FAIL: " + "; ".join(problems))
         return 1
-    missed = f", {len(invalid) - 1} more invalid (a checkpoint completed before the kill)" if len(invalid) > 1 else ""
-    print(f"theta self-test {run}: PASS: attempt 1 refused by the self-test and recorded invalid{missed}, attempt {valid} valid, findings {x['findings']}")
+    more = "".join(f", attempt {no} invalid ({'a real refusal' if REAL_REFUSAL.fullmatch(a['reason']) else 'a checkpoint completed before the kill'})"
+                   for no, a in enumerate(invalid, 1) if no > 1)
+    print(f"theta self-test {run}: PASS: attempt 1 refused by the self-test and recorded invalid{more}, attempt {valid} valid, findings {x['findings']}")
     return 0
 
 
