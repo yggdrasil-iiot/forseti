@@ -3,7 +3,7 @@
  "kind": "DataContract",
  "id": "forseti-journals",
  "name": "Forseti output journals",
- "version": "1.3.0",
+ "version": "1.4.0",
  "status": "active",
  "description": {
   "purpose": "The output of forseti: which unit was at which station with which evidence, and which units an incident may have affected.",
@@ -1275,7 +1275,7 @@
    "physicalName": "forseti.samples",
    "logicalType": "object",
    "physicalType": "topic",
-   "description": "The current state of every sample that carries a valid identity.",
+   "description": "The current state of every admitted sample. A sample that came after the correction horizon has no row here, only its replay-required disposition in forseti.dispositions-stage1.",
    "dataGranularityDescription": "One record per revision of a sample.",
    "customProperties": [
     {
@@ -1422,9 +1422,6 @@
            "value": "attributed"
           },
           {
-           "value": "replay-required"
-          },
-          {
            "value": "quarantined"
           }
          ]
@@ -1462,9 +1459,6 @@
           },
           {
            "value": "measurement-conflict"
-          },
-          {
-           "value": "beyond-horizon"
           }
          ]
         },

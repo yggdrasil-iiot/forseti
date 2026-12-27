@@ -5,9 +5,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import yggdrasil.forseti.core.Json;
 
 /** The sample journal body (spec 360-370, rule sheet S9): {@code {sourceTs, state, reason, active, attributedTo}}, keyed by sampleId.
- *  {@code reason} is null when attributed with no diagnostic; {@code attributedTo} is the visitRef when attributed, else null. */
+ *  {@code reason} is null when attributed with no diagnostic; {@code attributedTo} is the visitRef when attributed, else null. A
+ *  sample that comes beyond the horizon gets no row, only its disposition (S3). */
 final class SampleRow {
-    static final String UNATTRIBUTED = "unattributed", ATTRIBUTED = "attributed", REPLAY_REQUIRED = "replay-required", QUARANTINED = "quarantined";
+    static final String UNATTRIBUTED = "unattributed", ATTRIBUTED = "attributed", QUARANTINED = "quarantined";
 
     /** A sample's S9 outcome: the row fields and the visit its observation counts for in coverage (S6), by visit key. */
     record Outcome(String state, String reason, ObjectNode attributedTo, String coverageVisit) {

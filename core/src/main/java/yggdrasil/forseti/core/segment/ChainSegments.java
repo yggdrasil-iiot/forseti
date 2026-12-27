@@ -8,8 +8,9 @@ import yggdrasil.forseti.core.Json;
 import yggdrasil.forseti.core.journal.Revisions;
 
 /** The segments of one revision chain ({@link Revisions}): {@code <prefix>/<generation>/<bucket>}, the bucket a function of the
- *  logical key. A chain only grows (a delete keeps the key with its revision), so a key never leaves its segment. A segment is marked
- *  when {@link Revisions#next} emits or {@link Revisions#delete} deletes one of its keys, never when a body is unchanged. */
+ *  logical key. A delete keeps the key with its revision; only {@link Revisions#forget} takes a key out of its segment. A segment is
+ *  marked when {@link Revisions#next} emits, {@link Revisions#delete} deletes or {@link Revisions#forget} forgets one of its keys, never
+ *  when a body is unchanged. */
 public final class ChainSegments {
     /** The bucket of a logical key, from its canonical text and its JSON (null when only the text is at hand; parse it if needed). */
     @FunctionalInterface public interface Bucket { String of(String text, JsonNode key); }
@@ -27,8 +28,17 @@ public final class ChainSegments {
         bySegment.clear();
         this.chain = chain;
         chain.forEachKey((g, k) -> add(g, k, null));
-        chain.listen(this::add);
+        chain.listen(this::follow);
         return chain;
+    }
+
+    private void follow(long generation, String key, JsonNode logicalKey) {
+        if (chain.holds(generation, key)) { add(generation, key, logicalKey); return; }
+        String s = prefix + "/" + generation + "/" + bucket.of(key, logicalKey);
+        TreeSet<String> keys = bySegment.get(s);
+        if (keys == null || !keys.remove(key)) throw new IllegalStateException("segment index: " + key + " is not in " + s);
+        if (keys.isEmpty()) bySegment.remove(s);
+        dirty.mark(s);
     }
 
     public static JsonNode parse(String text, JsonNode key) { return key != null ? key : Json.read(text.getBytes(StandardCharsets.UTF_8)); }

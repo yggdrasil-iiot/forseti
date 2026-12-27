@@ -521,7 +521,6 @@ class Sample:
     device: str
     member: inputs.Member
     message: inputs.Message
-    admitted: bool
     mapping: object                 # rules.Member or None
     qclass: str
     conflict: bool = False          # measurement conflict
@@ -718,12 +717,14 @@ class Stage1:
                 if missing is not None:   # the refusal stays; the Q-wire v1 reason is recorded, known or not
                     r["missingReason"], r["missingReasonKnown"] = missing, missing in inputs.Q_WIRE_MISSING_REASONS
                 disps.append(Disposition(d, MESSAGES, inputs.sample_id(m, metric), "member:" + metric, "rejected", "schema-invalid", r))
+            newest = max(x.sourceTs for x in m.members if x.sourceTs is not None)
             for mem in m.members:
                 sid = inputs.sample_id(m, mem.metric)
                 skey = d.memo.get(("sample", mem.metric))
                 if skey is None:
                     skey = d.memo[("sample", mem.metric)] = key_text(sid)
-                admitted = mem.sourceTs is None or aw is None or mem.sourceTs >= aw - self.H
+                # S3: a member without its own time is as old as its message
+                admitted = aw is None or (newest if mem.sourceTs is None else mem.sourceTs) >= aw - self.H
                 disp = Disposition(d, MESSAGES, sid, "member:" + mem.metric, "accepted", "accepted", refs)
                 content = (vkey(mem.value), mem.uaStatusCode, mem.sourceTs, mem.serverTs)
                 prior = sample_seen.get(skey)
@@ -745,10 +746,8 @@ class Stage1:
                     disp.disposition, disp.reason = "duplicate", "identical-redelivery"
                 sample_seen[skey].append((content, disp))
                 disps.append(disp)
-                if skey not in sample_of or (not sample_of[skey].admitted and admitted):
-                    if skey in sample_of:
-                        samples_by_station[station].remove(sample_of[skey])
-                    smp = Sample(sid, skey, m.device, mem, m, admitted, self.by_metric.get((m.device, mem.metric)),
+                if admitted and skey not in sample_of:     # one beyond the horizon has a disposition and no row
+                    smp = Sample(sid, skey, m.device, mem, m, self.by_metric.get((m.device, mem.metric)),
                                  quality_class(mem.uaStatusCode, self.uncertain), cut=d.cut, admission=aw, memo=d.memo)
                     sample_of[skey] = smp
                     samples_by_station[station].append(smp)
@@ -760,11 +759,11 @@ class Stage1:
         for station, ss in samples_by_station.items():
             triples: dict[tuple, set] = {}
             for s in ss:
-                if s.admitted and s.ts is not None and s.skey not in withdrawn:
+                if s.ts is not None and s.skey not in withdrawn:
                     triples.setdefault((s.device, s.member.metric, s.ts), set()).add((vkey(s.member.value), s.member.uaStatusCode))
             bad = {t for t, vs in triples.items() if len(vs) > 1}
             for s in ss:
-                if s.admitted and s.ts is not None and (s.device, s.member.metric, s.ts) in bad:
+                if s.ts is not None and (s.device, s.member.metric, s.ts) in bad:
                     s.conflict = True
             if bad:
                 for disp in disps:
@@ -786,8 +785,8 @@ class Stage1:
                 if mem.sourceTs is None:
                     continue
                 skey = d.memo.get(("sample", mem.metric)) or key_text(inputs.sample_id(m, mem.metric))
-                smp = sample_of[skey]
-                if smp.admitted and not smp.conflict and all(x.reason != "identity-conflict" for _, x in sample_seen[skey]):
+                smp = sample_of.get(skey)
+                if smp is not None and not smp.conflict and all(x.reason != "identity-conflict" for _, x in sample_seen[skey]):
                     ts.append(mem.sourceTs)
             said.setdefault(m.device, []).append((d.cut, key_text(inputs.message_id(m)), m.number, max(ts, default=None), all(x.sourceTs is None for x in m.members)))
 
@@ -803,7 +802,7 @@ class Stage1:
             ss = samples_by_station[station]
             obs_times: dict[str, list] = {}
             for s in ss:
-                if s.admitted and s.ts is not None and not s.conflict:
+                if s.ts is not None and not s.conflict:
                     obs_times.setdefault(s.device, []).append(s.ts)
             for v in obs_times.values():
                 v.sort()
@@ -814,7 +813,7 @@ class Stage1:
                 out = {}
                 for dev in devices:
                     times = obs_times.get(dev, []) if cut is None else \
-                        sorted(s.ts for s in ss if s.device == dev and s.admitted and s.ts is not None and not s.conflict and s.cut <= cut)
+                        sorted(s.ts for s in ss if s.device == dev and s.ts is not None and not s.conflict and s.cut <= cut)
 
                     def before(t, times=times):
                         i = bisect.bisect_left(times, t)
@@ -860,14 +859,14 @@ class Stage1:
             if fixed:       # what an expired visit's record counts stays with it, and counts for no other visit
                 taken = {s.triple: fixed[s.skey] for s in ss if s.skey in fixed}
                 for s in ss:
-                    if s.triple in taken and s.admitted:
+                    if s.triple in taken:
                         s.candidate = None
                         if s.skey in fixed:
                             s.row = fixed[s.skey]
                         elif s.row["state"] != "quarantined":    # another delivery of that observation (S2) belongs where it does
                             s.row = {**taken[s.triple], "active": s.row["active"]}
             if self.mode != "plc-stamped":      # only the sessions of its device can change the row of a sample past its bound
-                late = [s for s in ss if s.admitted and s.ts is not None and s.device in session_devices]
+                late = [s for s in ss if s.ts is not None and s.device in session_devices]
                 if late:
                     done = self._final(station, late, lives, moments, deliveries, admission)
                     for s in late:
@@ -1050,9 +1049,7 @@ class Stage1:
         starts = [w[0] for w in windows]
         for s in sorted(ss, key=lambda x: (-1 if x.ts is None else x.ts, x.skey)):
             state, reason, to = "unattributed", None, None
-            if not s.admitted:
-                state, reason = "replay-required", "beyond-horizon"
-            elif s.ts is None:
+            if s.ts is None:
                 reason = "no-source-timestamp"
             elif s.conflict:
                 state, reason = "quarantined", "measurement-conflict"
@@ -1147,9 +1144,7 @@ class Stage1:
             state, reason, to = "unattributed", None, None
             sess = dev_sessions.get(s.device, DeviceSessions())
             blind = None
-            if not s.admitted:
-                state, reason = "replay-required", "beyond-horizon"
-            elif s.ts is None:
+            if s.ts is None:
                 reason = "no-source-timestamp"
             elif s.conflict:
                 state, reason = "quarantined", "measurement-conflict"
@@ -1283,7 +1278,7 @@ class Stage1:
         that has only not reported a close yet claims no boundary. A visit past its onlineExpiresAt stays as it was then (spec 536)."""
         said: dict[str, dict] = {}   # device -> {ts: {(unit, visitId, present): the first cut that delivered it}}
         for s in ss:
-            if s.admitted and s.ts is not None and s.device in self.identity_entries:
+            if s.ts is not None and s.device in self.identity_entries:
                 x = self._snapshot(s)
                 if x is not None:
                     d = said.setdefault(s.device, {}).setdefault(s.ts, {})
@@ -1295,7 +1290,7 @@ class Stage1:
         if per and W is not None and W >= first_expiry:
             admissions = {}
             for s in ss:
-                if s.device in said and s.admitted and s.admission is not None:
+                if s.device in said and s.admission is not None:
                     admissions[s.cut] = s.admission
             cuts = sorted({c for by_ts in said.values() for x in by_ts.values() for c in x.values()})
             for i, c in enumerate(cuts):
@@ -1314,7 +1309,7 @@ class Stage1:
         contradicted = {(dev, ts) for dev, by_ts in said.items() for ts, x in by_ts.items() if len(x) > 1}
         seen: dict[str, dict] = {}   # device -> message identity -> (sourceTs, message identity, number, visit, present, cut) of its valid snapshot
         for s in ss:
-            if s.admitted and s.ts is not None and s.device in said and (s.device, s.ts) not in contradicted and self._snapshot(s) is not None:
+            if s.ts is not None and s.device in said and (s.device, s.ts) not in contradicted and self._snapshot(s) is not None:
                 k = s.memo.get("message")
                 if k is None:
                     k = s.memo["message"] = key_text(inputs.message_id(s.message))

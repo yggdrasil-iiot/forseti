@@ -89,6 +89,10 @@ final class Expectations {
             o.samples++;
             named.add(id);
             Rev r = samples.get(id);
+            if ("replay-required".equals(want.path("state").asText())) {   // beyond the horizon: a disposition (below), no row
+                if (r != null) o.problem("sample " + id + ": a row, expected none (replay-required)");
+                return;
+            }
             if (r == null) { o.problem("sample " + id + ": no row at the last cut"); return; }
             JsonNode b = r.node();
             eq(o, "sample " + id + " state", want.path("state"), b.path("state"));

@@ -79,6 +79,7 @@ final class Snapshots {
     Collection<Stage1State.Snapshot> values() { return byKey.values(); }
     void forEach(BiConsumer<String, Stage1State.Snapshot> f) { byKey.forEach(f); }
     int size() { return byKey.size(); }
+    boolean isEmpty() { return byKey.isEmpty(); }
     Set<String> segmentIds() { return byKey.segmentIds(); }
     SortedMap<String, Stage1State.Snapshot> entries(String segment) { return byKey.entries(segment); }
 
@@ -90,9 +91,10 @@ final class Snapshots {
 
     void removeIf(Predicate<Stage1State.Snapshot> p) { removeIf(p, Set.of()); }
 
-    /** Removes the snapshots the predicate holds for, except those of {@code keep}. Snapshots that contradict each other leave together:
+    /** Removes the snapshots the predicate holds for, except those of {@code keep}, and returns them. Snapshots that contradict each other leave together:
      *  one left alone would count. */
-    void removeIf(Predicate<Stage1State.Snapshot> p, Set<String> keep) {
+    List<Stage1State.Snapshot> removeIf(Predicate<Stage1State.Snapshot> p, Set<String> keep) {
+        List<Stage1State.Snapshot> gone = new ArrayList<>();
         Set<String> held = new HashSet<>();
         for (Device d : devices.values()) for (TreeMap<String, Stage1State.Snapshot> g : d.at.values())
             if (g.size() > 1 && !Device.agree(g.values()) && g.entrySet().stream().anyMatch(e -> keep.contains(e.getKey()) || !p.test(e.getValue())))
@@ -100,8 +102,9 @@ final class Snapshots {
         byKey.removeIf((key, x) -> {
             if (keep.contains(key) || held.contains(key) || !p.test(x)) return false;
             unindex(key, x);
-            return true;
+            return gone.add(x);
         });
+        return gone;
     }
 
     private void unindex(String key, Stage1State.Snapshot x) {

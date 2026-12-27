@@ -371,9 +371,24 @@ def test_admission_boundaries():
     d.cut()
     assert d.sample(at, "Torque")["state"] == "unattributed"
     assert d.sample(above, "Torque")["state"] == "unattributed"
-    assert d.sample(below, "Torque") == {"sourceTs": aw - H - 1, "state": "replay-required", "reason": "beyond-horizon", "active": True,
-                                         "attributedTo": None}
+    assert d.sample(below, "Torque") is None      # a disposition only
     assert ("member:Torque", "replay-required", "beyond-horizon") in d.dispositions(below)
+
+
+def test_a_member_without_a_source_time_is_as_old_as_its_message():
+    d = Driver()
+    m = d.message(NR1, T, [member("Torque", 1.0, 0, T), member("Running", True, 0, None)])
+    first = d.input(MESSAGES, m)
+    d.cut(T + H)
+    d.input(MESSAGES, m)
+    d.cut(T + H + 1)
+    late = d.input(MESSAGES, m)
+    new = d.input(MESSAGES, d.message(NR1, T + 5, [member("Torque", 1.0, 0, T), member("Running", True, 0, None)]))
+    d.cut(T + H + 1)
+    assert d.sample(first, "Running")["reason"] == "no-source-timestamp"
+    for x in (late, new):
+        assert d.dispositions(x) == [("member:Torque", "replay-required", "beyond-horizon"), ("member:Running", "replay-required", "beyond-horizon")]
+    assert d.sample(new, "Running") is None
 
 
 def test_expiry_drops_online_state_and_keeps_rows():

@@ -36,6 +36,20 @@ class RevisionsTest {
         assertEquals(Optional.of(new Revisions.Emission(2, d1)), r.next(1, KEY, d2));
     }
 
+    @Test void aForgottenKeyLeavesNothingBehind() {
+        Revisions r = new Revisions();
+        java.util.List<String> told = new java.util.ArrayList<>();
+        r.next(1, KEY, digest(body("provisional")));
+        r.listen((g, k, n) -> told.add(g + k));
+        r.forget(1, Json.object().put("other", 1));
+        r.forget(2, KEY);
+        assertEquals(java.util.List.of(), told);
+        r.forget(1, KEY);
+        assertEquals(java.util.List.of("1" + Canonical.utf8(Canonical.bytes(KEY))), told);
+        assertFalse(r.has(1, KEY));
+        assertEquals(new Revisions().toJson(), r.toJson());
+    }
+
     @Test void anUnchangedBodyEmitsNothing() {
         Revisions r = new Revisions();
         r.next(1, KEY, digest(body("provisional")));

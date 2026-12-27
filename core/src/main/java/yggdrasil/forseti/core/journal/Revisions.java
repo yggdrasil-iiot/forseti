@@ -12,14 +12,15 @@ import yggdrasil.forseti.core.canon.Canonical;
 
 /** Revision emission per (generation, logical key): a row is emitted only when its body digest differs from the last emitted one;
  *  revisions count from 1 per generation per key; a delete takes the next revision and supersedes the last digest; a row reappearing
- *  after a delete continues the numbering. Run ids and envelopes never enter the decision (only the body digest does). */
+ *  after a delete continues the numbering. Run ids and envelopes never enter the decision (only the body digest does). A chain grows by
+ *  one entry per key until its owner forgets the key ({@link #forget}). */
 public final class Revisions {
     public record Emission(long revision, String supersedesDigest) {}
     private record State(long lastRevision, String lastDigest) {}   // lastDigest null: nothing live (never emitted, or deleted)
 
     private final Map<Long, Map<String, State>> byGeneration = new HashMap<>();
 
-    /** Told of every key whose state changed (an emission or a delete), with its canonical text and its logical key; never of an
+    /** Told of every key whose state changed (an emission, a delete, or its removal by {@link #forget}), with its canonical text and its logical key; never of an
      *  unchanged body. The segmented state store follows a chain through it. */
     @FunctionalInterface public interface Listener { void changed(long generation, String key, JsonNode logicalKey); }
     private Listener listener;
@@ -57,6 +58,19 @@ public final class Revisions {
         changed(generation, k, logicalKey);
         return new Emission(s.lastRevision() + 1, s.lastDigest());
     }
+
+    /** Drops what is known of a key, if anything. Only for a key that never gets a row again: a later one would count from 1 again. */
+    public void forget(long generation, JsonNode logicalKey) { forget(generation, keyOf(logicalKey), logicalKey); }
+    /** As {@link #forget(long, JsonNode)}, by the key's canonical text. */
+    public void forget(long generation, String key) { forget(generation, key, null); }
+    private void forget(long generation, String key, JsonNode logicalKey) {
+        Map<String, State> g = byGeneration.get(generation);
+        if (g == null || g.remove(key) == null) return;
+        if (g.isEmpty()) byGeneration.remove(generation);
+        changed(generation, key, logicalKey);
+    }
+    /** Whether the key, by its canonical text, has a state. */
+    public boolean holds(long generation, String key) { return byGeneration.getOrDefault(generation, Map.of()).containsKey(key); }
 
     /** The emission state as JSON, for the adapters' state stores: {@code {"<generation>": {"<canonical key>": {revision, digest}}}}
      *  with generations and keys in sorted order, so equal states serialize to equal bytes. */

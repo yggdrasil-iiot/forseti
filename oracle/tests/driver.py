@@ -165,7 +165,7 @@ class Driver:
 
     def sample(self, delivery, metric):
         from forseti_oracle import inputs
-        return self.result.samples[stage1.key_text(inputs.sample_id(delivery.read.parsed, metric))]
+        return self.result.samples.get(stage1.key_text(inputs.sample_id(delivery.read.parsed, metric)))
 
     def dispositions(self, delivery):
         return [(d.part, d.disposition, d.reason) for d in self.result.dispositions if d.delivery is delivery]

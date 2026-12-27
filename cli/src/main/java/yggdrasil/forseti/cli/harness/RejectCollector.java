@@ -6,13 +6,12 @@ import yggdrasil.forseti.core.cut.CutAssembler;
 import yggdrasil.forseti.core.input.Inputs;
 import yggdrasil.forseti.core.journal.Disposition;
 import yggdrasil.forseti.core.journal.Progress;
-import yggdrasil.forseti.core.journal.Revisions;
 import yggdrasil.forseti.core.stage1.Routing;
 
 /** A reject collector: the single writer of partition 6 of {@code forseti.dispositions-stage1} (stage 1) or
  *  {@code forseti.dispositions-stage2} (stage 2). It receives the inputs refused at the door (S1's {@link Routing.Rejected}, T1's
  *  {@code Incidents.Rejected}), holds them in its {@link CutAssembler} and, when the assembler closes a cut, writes their disposition rows
- *  (one revision per body change) and its ledger progress. Stage 1's required barrier set is every subscribed raw telemetry, session and
+ *  (revision 1: a refused input is judged once, so nothing is remembered of it) and its ledger progress. Stage 1's required barrier set is every subscribed raw telemetry, session and
  *  occupancy partition and its first progress carries the {@code initEvidence} of its own initialization; stage 2's is the six incident
  *  partitions, without initEvidence (it never skips). Both count every barrier they receive, whatever its {@code idleInputs} say. */
 final class RejectCollector {
@@ -22,7 +21,6 @@ final class RejectCollector {
 
     private final long generation;
     private final int stage;
-    private final Revisions revisions = new Revisions();
     private final CutAssembler<Pending> cuts;
     private Progress.InitEvidence init;
 
@@ -56,7 +54,7 @@ final class RejectCollector {
         pending.sort((a, b) -> ContractOrder.ORIGIN.compare(a.record(), b.record()));
         for (Pending r : pending) {
             Disposition.Key key = new Disposition.Key(generation, r.record().origin().topic(), r.record().origin().partition(), r.record().origin().offset(), r.part());
-            revisions.next(generation, key.toJson(), r.body().digest()).ifPresent(em -> out.add(new Disposition(key, r.body(), em.revision())));
+            out.add(new Disposition(key, r.body(), 1));
         }
         out.add(new Progress.Ledger(generation, stage, PARTITION, null, c.cutId(), 0, c.barrierRefs(), c.mergedCutIds(), c.restartEpoch(), c.recoveryRef(), init));
         init = null;
