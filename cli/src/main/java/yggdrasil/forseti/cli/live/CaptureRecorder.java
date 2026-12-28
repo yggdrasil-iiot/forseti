@@ -38,8 +38,13 @@ import yggdrasil.forseti.core.input.InputParser;
  *  incident records differ from the captured ones, a deadline whose brackets cannot be proved, a tail shorter than the spec's (below),
  *  and any input the capture would carry only as a fault of the loop itself: a message the core's reader rejects, a kept member
  *  without {@code sourceTs}, a message whose {@code definitionSha256} is not the manifest's pin, and a message or session event of a
- *  device outside the routing. Those are fixture-admission rules: how the core handles such inputs is covered by the synthetic
+ *  device outside the routing and not a joining device of the run. Those are fixture-admission rules: how the core handles such inputs is covered by the synthetic
  *  recordings of the core gate, and a live fixture that carried them by accident would test the loop, not the core.
+ *
+ *  <p>Joining devices. The records of a device named in {@code joiningDefinitions} are events, not samples: they are captured and their
+ *  definition pin is checked; they add nothing to the evidence range, W1 or the tail, and the ground truth names only how each is judged. A message of such a device
+ *  without a {@code recordKind} is refused like one of a device outside the routing. The definitions go into the manifest, where the
+ *  engine and the oracle read which devices send joining records; without any the manifest keeps its bytes.
  *
  *  <p>Batches. A capture has no generation order, so batch k is a time in the broker's append clock and includes, on every partition,
  *  the records appended at or before it: the delivery-time assignment of the builder ("by event time, or by {@code deliverAt} when an
@@ -76,9 +81,17 @@ public final class CaptureRecorder {
     }
 
     /** What the capture needs besides the records. {@code sent}: the occupancy and incident records the drive log says were sent
-     *  (null: not checked). {@code source}: the manifest's {@code source} fields the caller names (scenario, digests). */
+     *  (null: not checked). {@code source}: the manifest's {@code source} fields the caller names (scenario, digests).
+     *  {@code joiningDefinitions}: joining device to the text of its governed definition, each pinned in {@code definitions}. */
     public record Inputs(String name, Path registry, JsonNode rulePin, ObjectNode definitions, byte[] routing, long t0, long scanMs, long batchMs,
-                         String occupancySource, Map<String, CaptureTruth.Visit> facts, List<JsonNode> sent, ObjectNode source) {}
+                         String occupancySource, Map<String, CaptureTruth.Visit> facts, List<JsonNode> sent, ObjectNode source,
+                         SortedMap<String, String> joiningDefinitions) {
+        /** A run without joining devices. */
+        public Inputs(String name, Path registry, JsonNode rulePin, ObjectNode definitions, byte[] routing, long t0, long scanMs, long batchMs,
+                      String occupancySource, Map<String, CaptureTruth.Visit> facts, List<JsonNode> sent, ObjectNode source) {
+            this(name, registry, rulePin, definitions, routing, t0, scanMs, batchMs, occupancySource, facts, sent, source, new TreeMap<>());
+        }
+    }
 
     /** A capture that cannot be written; nothing was written. */
     public static final class Refused extends IllegalArgumentException {
@@ -181,8 +194,10 @@ public final class CaptureRecorder {
             String where = r.topic() + "/" + p + " offset " + r.raw().offset();
             InputParser.Read read = InputParser.read(new yggdrasil.forseti.core.input.Inputs.Origin(r.topic(), p, r.raw().offset()), r.raw().key(), r.raw().value());
             if (read.rejected() || !(read.record().parsed() instanceof yggdrasil.forseti.core.input.Inputs.ProcessMessage m)) { rejected.add(where); continue; }
-            if (!routing.devices().contains(m.device())) { outside.add(where + " (" + m.device() + ")"); continue; }
+            boolean joining = m.recordKind() != null && in.joiningDefinitions().containsKey(m.device());
+            if (!joining && !routing.devices().contains(m.device())) { outside.add(where + " (" + m.device() + ")"); continue; }
             if (!in.definitions().path(m.device()).path("sha256").asText("").equals(m.definitionSha256())) pinMismatch.add(where);
+            if (joining) continue;   // an event, not a sample
             for (yggdrasil.forseti.core.input.Inputs.Member x : m.members()) {
                 if (x.sourceTs() == null) { noSourceTs.add(where + " member " + x.metric()); continue; }
                 long[] e = evidence.computeIfAbsent(m.device(), k -> new long[] {Long.MAX_VALUE, Long.MIN_VALUE});
@@ -192,7 +207,8 @@ public final class CaptureRecorder {
         }
         for (int p : routing.subscribed(InputParser.SESSIONS)) for (Rec r : parts.get(InputParser.SESSIONS + "/" + p)) {
             InputParser.Read read = InputParser.read(new yggdrasil.forseti.core.input.Inputs.Origin(r.topic(), p, r.raw().offset()), r.raw().key(), r.raw().value());
-            if (!read.rejected() && read.record().parsed() instanceof yggdrasil.forseti.core.input.Inputs.SessionEvent s && !routing.devices().contains(s.device()))
+            if (!read.rejected() && read.record().parsed() instanceof yggdrasil.forseti.core.input.Inputs.SessionEvent s && !routing.devices().contains(s.device())
+                && !in.joiningDefinitions().containsKey(s.device()))
                 outside.add(r.topic() + "/" + p + " offset " + r.raw().offset() + " (" + s.device() + ")");
         }
         for (Admission x : List.of(rejected, noSourceTs, pinMismatch, outside)) x.refuseIfAny();
@@ -304,7 +320,7 @@ public final class CaptureRecorder {
         // (5) the ground truth on the batches as planned
         List<CaptureTruth.Input> dated = inputs(parts, boundaries);
         ObjectNode expected = CaptureTruth.expected(in.registry(), in.rulePin(), in.occupancySource(), stationOf, dated, w1, n, in.facts(), evidence, in.t0(),
-            brackets, settleTarget);
+            brackets, settleTarget, in.joiningDefinitions().keySet());
 
         // (6) the files, then the manifest
         TreeMap<String, byte[]> files = new TreeMap<>();
@@ -325,6 +341,7 @@ public final class CaptureRecorder {
         manifest.set("source", source);
         manifest.set("rule", in.rulePin().deepCopy());
         manifest.set("definitions", in.definitions().deepCopy());
+        if (!in.joiningDefinitions().isEmpty()) in.joiningDefinitions().forEach(manifest.putObject("joiningDefinitions")::put);
         Json.putSafe(manifest, "T0", in.t0());
         Json.putSafe(manifest, "scanMs", in.scanMs());
         ObjectNode range = manifest.putObject("evidenceRange");

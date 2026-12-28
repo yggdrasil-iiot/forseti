@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Path;
 import java.util.*;
 import yggdrasil.forseti.core.Json;
+import yggdrasil.forseti.core.canon.Canonical;
+import yggdrasil.forseti.core.input.Ids;
 import yggdrasil.forseti.core.input.InputParser;
 import yggdrasil.forseti.core.input.Inputs;
 
@@ -82,15 +84,40 @@ public final class CaptureTruth {
     }
 
     /** {@code expected.json} of the capture: {@code w1} per station per batch ({@link ReplayRecording#NO_TELEMETRY} before any routed telemetry),
-     *  {@code evidence} per device {@code [from, to]}. */
+     *  {@code evidence} per device {@code [from, to]}. {@code joining}: the devices whose records are joining records; they are in no
+     *  other part of the ground truth, and a live fixture carries only sound ones, so each of their messages and session events is
+     *  expected {@code accepted outside-sample-rules}. */
     public static ObjectNode expected(Path registry, JsonNode pin, String occupancySource, Map<String, String> stationOf, List<Input> inputs,
                                       Map<String, long[]> w1, int batches, Map<String, Visit> facts, Map<String, long[]> evidence, long t0,
-                                      List<Bracket> brackets, long settleTarget) {
+                                      List<Bracket> brackets, long settleTarget, Set<String> joining) {
         GroundTruth.Rule rule = GroundTruth.load(registry, pin);
         GroundTruth gt = truth(rule, occupancySource, stationOf, inputs, w1, batches, facts, evidence, null);
         List<GroundTruth.Deadline> ds = new ArrayList<>();
         for (Bracket b : brackets) ds.add(new GroundTruth.Deadline(b.due().kind(), b.due().ref(), b.due().station(), b.due().at(), b.cutA(), b.cutB()));
-        return gt.expected(t0, ds, settleTarget, null);
+        ObjectNode expected = gt.expected(t0, ds, settleTarget, null);
+        if (!joining.isEmpty()) joiningDispositions(expected, inputs, joining);
+        return expected;
+    }
+
+    private static void joiningDispositions(ObjectNode expected, List<Input> inputs, Set<String> joining) {
+        TreeMap<String, JsonNode> all = new TreeMap<>();
+        expected.get("dispositions").fields().forEachRemaining(e -> all.put(e.getKey(), e.getValue()));
+        for (Input i : inputs) {
+            boolean message = i.topic().equals(InputParser.MESSAGES);
+            if (!message && !i.topic().equals(InputParser.SESSIONS)) continue;
+            InputParser.Read read = InputParser.read(new Inputs.Origin(i.topic(), i.partition(), i.offset()), i.key(), i.value());
+            if (read.rejected()) continue;
+            JsonNode id;
+            if (read.record().parsed() instanceof Inputs.ProcessMessage m && joining.contains(m.device())) id = Ids.messageId(m);
+            else if (read.record().parsed() instanceof Inputs.SessionEvent s && joining.contains(s.device())) id = Ids.sessionEventId(s);
+            else continue;
+            ObjectNode n = Json.object().put("topic", i.topic());
+            n.with("parts").set(message ? "message" : "event", Json.object().put("disposition", "accepted").put("reason", "outside-sample-rules"));
+            all.put(Canonical.utf8(Canonical.bytes(id)), n);
+        }
+        ObjectNode sorted = Json.object();
+        all.forEach(sorted::set);
+        expected.set("dispositions", sorted);
     }
 
     private static Set<String> stationsOf(Map<String, String> stationOf) { return new TreeSet<>(stationOf.values()); }

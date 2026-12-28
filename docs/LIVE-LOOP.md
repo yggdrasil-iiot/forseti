@@ -90,7 +90,9 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
       show the death-after-birth stage `completed` (a held death with no newer birth is released at the drain and fails the run).
   12. `stop-publishers`: the Muninns, then the sim.
   13. `record`: `forseti-loop record` (refuses a capture it cannot prove); the runner's injections are declared in the manifest
-      (`source.injections`, with the scenario's bad statuses).
+      (`source.injections`, with the scenario's bad statuses). `--joining-definition <device>=<file>` (repeatable) names a device of the
+      bridge's `--joining-devices` and its governed definition: its records are captured, and the manifest carries the definition in
+      `joiningDefinitions`. Without it a joining record is refused as one of a device outside the routing. This gate sends none.
   14. `verify-capture`: `forseti recordings verify-capture <recording> --lock <lock> --registry <registry> --write-lock`, then with
       `--lock` (the registry resolves the manifest's rule pin; only equipment carrying a member of the rule advances a station's W1,
       as in the recorder).
