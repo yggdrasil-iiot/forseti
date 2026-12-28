@@ -1,7 +1,6 @@
 package yggdrasil.forseti.bridge;
 
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
@@ -26,17 +25,18 @@ public final class MqttSource implements AutoCloseable {
 
     private final MqttClient client;
     private final Runnable subscribed;
-    private final ScheduledExecutorService connector;   // null without reconnect
+    private final ScheduledThreadPoolExecutor connector;   // null without reconnect
     private long wait = FIRST_WAIT_MS;                  // connector thread only
 
     /** @param subscribed run after every successful subscription */
     public MqttSource(String broker, String clientId, FrameQueue queue, LongSupplier clock, boolean reconnect, Runnable subscribed) throws MqttException {
         this.subscribed = subscribed;
-        this.connector = !reconnect ? null : Executors.newSingleThreadScheduledExecutor(r -> {
+        this.connector = !reconnect ? null : new ScheduledThreadPoolExecutor(1, r -> {
             Thread t = new Thread(r, "mqtt-reconnect");
             t.setDaemon(true);
             return t;
         });
+        if (connector != null) connector.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
         client = new MqttClient(broker, clientId, new MemoryPersistence());
         client.setCallback(new MqttCallback() {
             @Override public void connectionLost(Throwable cause) {
@@ -56,6 +56,7 @@ public final class MqttSource implements AutoCloseable {
         MqttConnectOptions o = new MqttConnectOptions();
         o.setCleanSession(true);
         o.setAutomaticReconnect(false);
+        LateHangUpSockets.use(o, client.getServerURI());
         client.connect(o);
         client.subscribe(FILTER, 1);
         subscribed.run();
@@ -86,7 +87,8 @@ public final class MqttSource implements AutoCloseable {
 
     @Override public void close() throws MqttException {
         if (connector != null) {
-            connector.shutdownNow();
+            // A scheduled retry is dropped; an attempt under way ends by itself, because Paho refuses to close a client that is connecting.
+            connector.shutdown();
             try { connector.awaitTermination(35, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
         if (client.isConnected()) client.disconnect();
