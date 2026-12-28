@@ -307,6 +307,13 @@ class ScenarioBuilderTest {
         Recording inc = build(si, "inc");
         assertEquals(1, all(inc, "quality.incidents").size());
         assertEquals("affected-candidate", inc.expected().path("incidents").path("{\"incidentId\":\"inc-1\",\"source\":\"qms-line2\"}").path("units").path("UNIT0000000000001").path("status").asText());
+        // sessionGapOverlaps counts the visits that a gap touches, not the gaps (T8): two gaps in one visit are one
+        ObjectNode twice = (ObjectNode) Json.read(SCENARIOS.resolve("smoke-incident.json"));
+        twice.remove("temporal");
+        twice.set("injections", inj("[{\"type\":\"session-gap\",\"device\":\"" + NR1 + "\",\"fromSeq\":20,\"toSeq\":24},{\"type\":\"session-gap\",\"device\":\"" + NR1 + "\",\"fromSeq\":30,\"toSeq\":34}]"));
+        Recording tw = build(twice, "tw");
+        assertEquals(2, all(tw, "ot.sessions").stream().filter(x -> x.value().get("kind").asText().equals("seq-gap")).count());
+        assertEquals(1, tw.expected().path("incidents").path("{\"incidentId\":\"inc-1\",\"source\":\"qms-line2\"}").path("coverage").path("sessionGapOverlaps").longValue());
         // an unknown overlay type is refused
         assertThrows(IllegalArgumentException.class, () -> build(small(false, inj("[{\"type\":\"teleport\"}]")), "x"));
     }

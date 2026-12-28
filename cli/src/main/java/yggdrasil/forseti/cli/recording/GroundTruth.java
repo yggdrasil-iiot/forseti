@@ -854,15 +854,17 @@ final class GroundTruth {
             }
             ObjectNode inc = Json.object();
             ObjectNode us = inc.putObject("units");
-            long provisional = 0, insufficient = 0;
+            long provisional = 0, insufficient = 0, gapOverlaps = 0;
             for (Map.Entry<String, List<Claim>> u : units.entrySet()) {
+                for (Claim c : u.getValue())   // one for a visit, however many gaps it has
+                    if (overlaps(c.enter, c.leave, top.suspectFrom(), top.suspectTo()) && !Collections.disjoint(finalStatus.get(c.ref).reasons(), List.of("session-gap", "session-ambiguous"))) gapOverlaps++;
                 String[] j = judge(top, u.getValue(), fin, finalStatus);
                 us.putObject(u.getKey()).put("status", j[0]).put("reason", j[1]);
                 if (j[1].equals("basis-provisional")) provisional++;
                 else if (j[0].equals("insufficient-evidence")) insufficient++;
             }
             if (top.status().equals("withdrawn")) inc.put("resolution", "withdrawn"); else inc.putNull("resolution");
-            inc.set("coverage", setCoverage(top, fin, last, provisional, insufficient));
+            inc.set("coverage", setCoverage(top, fin, last, provisional, insufficient, gapOverlaps));
             ObjectNode id = Json.object().put("source", k[0]).put("incidentId", k[1]);
             out.set(Canonical.utf8(Canonical.bytes(id)), inc);
         }
@@ -943,7 +945,7 @@ final class GroundTruth {
         return top.suspectTo() != null && w1(station, k) >= top.suspectTo() + rule.lateness();
     }
 
-    private ObjectNode setCoverage(Rev top, Eval fin, int last, long provisional, long insufficient) {
+    private ObjectNode setCoverage(Rev top, Eval fin, int last, long provisional, long insufficient, long gapOverlaps) {
         ObjectNode c = Json.object();
         Member a = rule.activity().get(top.equipment());
         long w = w1(top.station(), last);
@@ -964,8 +966,6 @@ final class GroundTruth {
         }
         long slots = to > from ? (to - from + rule.period() - 1) / rule.period() : 0;
         long unknown = slots - known.size();
-        long gapOverlaps = 0;
-        if (a != null) for (long[] g : fin.sessions().gaps().getOrDefault(a.equipment(), List.of())) if (g[0] < to && from < g[1]) gapOverlaps++;
         boolean open = top.status().equals("open"), withdrawn = top.status().equals("withdrawn");
         boolean settled = withdrawn || top.suspectTo() != null && w >= top.suspectTo() + rule.lateness();
         boolean beyondRetention = top.suspectFrom() < top.revisionEventTime() - rule.workRecordsMs();
