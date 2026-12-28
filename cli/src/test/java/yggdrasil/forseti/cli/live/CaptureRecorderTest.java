@@ -91,6 +91,71 @@ class CaptureRecorderTest {
         return out;
     }
 
+    /** Joining records and a session event of their device are captured as they came, move no W1, evidence or sample of the ground truth, and the
+     *  engine and the oracle read them from the recording; without the definition the same capture is refused. */
+    @Test
+    void theRecordsOfAJoiningDeviceAreCapturedWithItsDefinitionAndChangeNothingElse() throws Exception {
+        String device = "synthetic-site:line2:station1:joining1";
+        JsonNode cases = Json.read(Path.of("..", "docs/contracts/upstream/q-wire-event-v2-cases.json"));
+        String text = cases.get("governed_definition").textValue(), sha = Canonical.digestOf(text.getBytes(StandardCharsets.UTF_8));
+        FakeSource src = source(SMOKE, v -> v);
+        List<CaptureRecorder.Raw> messages = src.of(LiveTopics.name(PREFIX, "ot.messages"), 1), sessions = src.of(LiveTopics.name(PREFIX, "ot.sessions"), 1);
+        int before = messages.size();
+        long last = messages.get(before - 1).timestamp();
+        String stream = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        for (int i = 0; i < 2; i++) {
+            ObjectNode v = Json.object().put("edge", "edge-joining").put("device", device).put("birthPublishTs", 1794182400000L).put("bdSeq", 0).put("seq", i + 2)
+                .put("publishTs", 1794183000000L + i).put("bridgeReceivedAt", last).put("definitionSha256", sha).put("group", "plant");
+            v.put("sampleStream", stream).put("sampleSeq", i).put("recordKind", "joining-result");
+            // far beyond the recording: in the evidence or in W1 it would show at once
+            for (JsonNode m : Json.read(text.getBytes(StandardCharsets.UTF_8)).get("members")) {
+                ObjectNode x = v.withArray("members").addObject().put("metric", m.get("name").textValue());
+                switch (m.get("type").textValue()) {
+                    case "Boolean" -> x.put("value", false);
+                    case "Int32" -> x.put("value", 1);
+                    case "Double" -> x.put("value", 20.5);
+                    default -> x.put("value", m.get("name").textValue() + i);
+                }
+                x.put("sourceTs", 1794183000000L + 1_000_000_000_000L).put("type", m.get("type").textValue());
+            }
+            messages.add(new CaptureRecorder.Raw(before + i, last, "LogAppendTime", device, Map.of(), Json.JSON.writeValueAsBytes(v)));
+        }
+        long sessionTime = sessions.isEmpty() ? last : Math.max(last, sessions.get(sessions.size() - 1).timestamp());
+        sessions.add(new CaptureRecorder.Raw(sessions.size(), sessionTime, "LogAppendTime", device, Map.of(), ("{\"edge\":\"edge-joining\",\"device\":\"" + device
+            + "\",\"birthPublishTs\":1794182400000,\"bdSeq\":0,\"kind\":\"session-up\",\"atSeq\":0,\"payload\":{\"at\":1794182400000,\"rebirth\":false}}").getBytes(StandardCharsets.UTF_8)));
+
+        CaptureRecorder.Inputs plain = inputs(SMOKE, occupancy(SMOKE));
+        refused("of a device outside the routing, the first at ot.messages/1 offset " + before, () -> record(src, plain, "unnamed"));
+        ObjectNode pins = plain.definitions().deepCopy();
+        pins.putObject(device).put("templateRef", "Test-JoiningResult").put("version", "1.0.0").put("sha256", sha);
+        CaptureRecorder.Inputs in = new CaptureRecorder.Inputs(plain.name(), plain.registry(), plain.rulePin(), pins, plain.routing(), plain.t0(), plain.scanMs(),
+            plain.batchMs(), plain.occupancySource(), plain.facts(), plain.sent(), plain.source(), new TreeMap<>(Map.of(device, text)));
+        Path out = record(src, in, "joining");
+        assertEquals(List.of(), CaptureLock.check(out, REGISTRY));
+        Recording with = Recording.open(out), without = Recording.open(record(source(SMOKE, v -> v), plain, "plain"));
+        assertEquals(text, with.manifest().get("joiningDefinitions").get(device).textValue());
+        assertFalse(without.manifest().has("joiningDefinitions"));
+        assertEquals(before + 2, with.size("ot.messages", 1));
+        ObjectNode expected = (ObjectNode) with.expected();
+        assertEquals(without.expected().get("dispositions").size() + 3, expected.get("dispositions").size());
+        expected.set("dispositions", without.expected().get("dispositions"));
+        assertEquals(without.expected(), expected);
+        for (String f : List.of("evidenceRange", "deadlines", "settleTargetW")) assertEquals(without.manifest().get(f), with.manifest().get(f), f);
+
+        // the pin of a joining device is checked like any other
+        pins.withObject("/" + device).put("sha256", "0".repeat(64));
+        refused("whose definitionSha256 is not the manifest's pin", () -> record(src, in, "joining-pin"));
+        pins.withObject("/" + device).put("sha256", sha);
+
+        Path report = tmp.resolve("joining-compare");
+        ByteArrayOutputStream o = new ByteArrayOutputStream(), e = new ByteArrayOutputStream();
+        int exit = Main.run(new String[] {"recordings", "compare", out.toString(), "--registry", REGISTRY.toString(), "--python", PYTHON, "--out", report.toString()},
+            new PrintStream(o, true, StandardCharsets.UTF_8), new PrintStream(e, true, StandardCharsets.UTF_8));
+        JsonNode r = Json.read(report.resolve("compare-report.json"));
+        assertEquals("equal", r.get("outcome").asText(), o + "" + e);
+        assertEquals(3, r.get("keysAtLastCut").get("forseti.joining-results").asInt(), "two results and the coverage of their stream");
+    }
+
     @Test
     void aSmokeRecordingRoundTripsThroughTheRecorder() throws Exception {
         Path out = record(source(SMOKE, v -> v), inputs(SMOKE, occupancy(SMOKE)), "smoke-capture");

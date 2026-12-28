@@ -9,9 +9,11 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.stream.Stream;
 import yggdrasil.forseti.cli.recording.CaptureTruth;
+import yggdrasil.forseti.cli.recording.Murmur2;
 import yggdrasil.forseti.cli.recording.RoutingManifest;
 import yggdrasil.forseti.core.Json;
 import yggdrasil.forseti.core.canon.Canonical;
+import yggdrasil.forseti.core.input.InputParser;
 
 /** The capture's {@link CaptureRecorder.Inputs} for one live run, from the committed fixtures, the live scenario the driver ran and
  *  its drive log (one JSON line per step, {@code {"at", "commits", "eventTime", "sent"}}, written by the loop's {@code Driver}).
@@ -38,9 +40,16 @@ public final class LiveCapture {
         return inputs(registry, definitions, deployment, stream, routingFile, scenarioFile, driveLog, name, batchMs, List.of());
     }
 
-    /** @param injections the runner's injection options ({@link LiveInjections}), in the order given */
     public static CaptureRecorder.Inputs inputs(Path registry, Path definitions, Path deployment, String stream, Path routingFile, Path scenarioFile,
                                                 Path driveLog, String name, long batchMs, List<String> injections) {
+        return inputs(registry, definitions, deployment, stream, routingFile, scenarioFile, driveLog, name, batchMs, injections, Map.of());
+    }
+
+    /** @param injections the runner's injection options ({@link LiveInjections}), in the order given
+     *  @param joining    joining device path to the file of its governed definition; its raw partition must be one the placement
+     *                    subscribes, since nothing else would read its records */
+    public static CaptureRecorder.Inputs inputs(Path registry, Path definitions, Path deployment, String stream, Path routingFile, Path scenarioFile,
+                                                Path driveLog, String name, long batchMs, List<String> injections, Map<String, Path> joining) {
         LiveEquipment.LiveStream s = LiveEquipment.read(registry, definitions, deployment, stream);
         byte[] scenarioBytes = bytes(scenarioFile), routingBytes = bytes(routingFile), logBytes = bytes(driveLog);
         LiveScenario scenario = LiveScenario.read(Json.read(scenarioBytes), s);
@@ -52,6 +61,18 @@ public final class LiveCapture {
         for (String d : new TreeSet<>(routing.devices())) {
             LiveEquipment.Equipment e = s.device(d);
             definitionPins.putObject(d).put("templateRef", e.definitionRef()).put("version", e.definitionVersion()).put("sha256", e.contentSha256());
+        }
+        SortedMap<String, String> joiningDefinitions = new TreeMap<>();
+        for (Map.Entry<String, Path> e : new TreeMap<>(joining).entrySet()) {
+            String d = e.getKey();
+            if (routing.devices().contains(d)) throw new IllegalArgumentException("joining device " + d + " is a routed sample device");
+            int p = Murmur2.partition(d, routing.partitions());
+            if (!routing.subscribed(InputParser.MESSAGES).contains(p))
+                throw new IllegalArgumentException("joining device " + d + " is on partition " + p + ", which the placement does not subscribe");
+            byte[] text = bytes(e.getValue());
+            JsonNode n = Json.read(text);
+            definitionPins.putObject(d).put("templateRef", Json.text(n, "templateRef")).put("version", Json.text(n, "version")).put("sha256", Canonical.digestOf(text));
+            joiningDefinitions.put(d, new String(text, StandardCharsets.UTF_8));
         }
 
         Map<String, CaptureTruth.Visit> facts = new LinkedHashMap<>();
@@ -84,7 +105,7 @@ public final class LiveCapture {
         Json.putSafe(source, "muninnPeriodMs", scenario.muninnPeriodMs());
         source.set("injections", LiveInjections.declare(scenario, s, injections));
         return new CaptureRecorder.Inputs(name == null ? scenario.name() : name, registry, rulePin(registry, stream), definitionPins, routingBytes, t0,
-            scenario.scanMs(), batchMs, scenario.occupancySource(), facts, sent, source);
+            scenario.scanMs(), batchMs, scenario.occupancySource(), facts, sent, source, joiningDefinitions);
     }
 
     /** {@code {stream, releaseId, version, attributionRuleId, attributionRuleVersion}}: the head of {@code stream} and the one

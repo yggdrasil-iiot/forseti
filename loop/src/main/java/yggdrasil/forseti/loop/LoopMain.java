@@ -31,6 +31,7 @@ import yggdrasil.forseti.core.Json;
  *                         --drive-log drive.jsonl --out build/run-1/recording [--name baseline] [--batch-ms 60000]
  *                         [--report <out>.capture-report.json] [--dead-letter <out>.dead-letter.jsonl]
  *                         [--client-id forseti-recorder] [--timeout-ms 60000] [--injection kind=spec ...]
+ *                         [--joining-definition device=definition-file ...]
  *  forseti-loop deployment --registry ... --definitions ... --stream line2-dedicated --routing fixtures/live/routing/dedicated.json
  *                         --pins-out pins.json
  *  forseti-loop stack-check --lock live/stack-lock.json [--compose live/docker-compose.yml] [--jar name=file ...]
@@ -41,7 +42,9 @@ import yggdrasil.forseti.core.Json;
  *  exits 1 naming every difference.
  *  {@code record} runs after the drive, once the publishers have stopped and the bridge has drained: it reads the run's input topics
  *  at their end offsets and writes the recording, the capture report and the dead-letter side file (exit 1 when the capture is
- *  refused); each {@code --injection} is one of the run's injection options ({@link LiveInjections}), declared in the manifest.
+ *  refused); each {@code --injection} is one of the run's injection options ({@link LiveInjections}), declared in the manifest;
+ *  each {@code --joining-definition} names a device of the bridge's {@code --joining-devices} and its governed definition, which the
+ *  manifest carries.
  *  {@code topics} creates the run's five topics and checks them as preflight does; {@code preflight} prints every problem and exits 1
  *  if there is one, 0 when clean; {@code drive} runs a live scenario and writes its drive log. A usage error exits 2. An edge's device
  *  is a full path or a path below the site ({@code line2:station1}); {@code --muninn-period-ms} is Muninn's {@code --session} period
@@ -107,11 +110,13 @@ public final class LoopMain {
             }
             case "record" -> {
                 allowed(a, "kafka", "prefix", "registry", "definitions", "deployment", "stream", "routing", "scenario", "drive-log", "out", "name", "batch-ms",
-                    "report", "dead-letter", "client-id", "timeout-ms", "injection");
+                    "report", "dead-letter", "client-id", "timeout-ms", "injection", "joining-definition");
+                Map<String, Path> joining = new TreeMap<>();
+                pairs(a, "joining-definition").forEach((d, f) -> joining.put(d, Path.of(f)));
                 Path definitions = Path.of(req(a, "definitions")), out1 = Path.of(req(a, "out"));
                 CaptureRecorder.Inputs in = LiveCapture.inputs(Path.of(req(a, "registry")), definitions, deployment(a, definitions), req(a, "stream"),
                     Path.of(req(a, "routing")), Path.of(req(a, "scenario")), Path.of(req(a, "drive-log")), a.containsKey("name") ? req(a, "name") : null,
-                    number(a, "batch-ms", CaptureRecorder.DEFAULT_BATCH_MS), a.getOrDefault("injection", List.of()));
+                    number(a, "batch-ms", CaptureRecorder.DEFAULT_BATCH_MS), a.getOrDefault("injection", List.of()), joining);
                 try (KafkaCaptureSource src = new KafkaCaptureSource(KafkaCaptureSource.kafka(req(a, "kafka"), opt(a, "client-id", "forseti-recorder")), number(a, "timeout-ms", 60_000))) {
                     return record(src, opt(a, "prefix", ""), in, out1, a.containsKey("report") ? Path.of(req(a, "report")) : CaptureRecorder.besides(out1, CaptureRecorder.REPORT_SUFFIX),
                         a.containsKey("dead-letter") ? Path.of(req(a, "dead-letter")) : CaptureRecorder.besides(out1, CaptureRecorder.DEAD_LETTER_SUFFIX), out);

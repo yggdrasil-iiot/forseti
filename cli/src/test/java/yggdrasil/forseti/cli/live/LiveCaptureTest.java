@@ -52,6 +52,27 @@ class LiveCaptureTest {
     }
 
     @Test
+    void aJoiningDeviceIsPinnedByItsDefinitionFileAndMustBeReadableAndNoSampleDevice() throws Exception {
+        Path log = driveLog("{\"at\":0,\"commits\":{\"" + S1 + "\":1794700001000},\"eventTime\":1794700001000,\"sent\":[]}");
+        Path file = tmp.resolve("joining.yaml");
+        String text = "{\"templateRef\":\"Joining\",\"version\":\"1.0.0\",\"members\":[]}\n";
+        Files.writeString(file, text, StandardCharsets.UTF_8);
+        java.util.function.Function<String, CaptureRecorder.Inputs> inputs = device -> LiveCapture.inputs(LiveEquipmentTest.REGISTRY, LiveEquipmentTest.DEFINITIONS,
+            LIVE.resolve("deployment.json"), "line2-dedicated", ROUTING.resolve("dedicated.json"), DrivePlanTest.BASELINE, log, null, 60_000, java.util.List.of(),
+            java.util.Map.of(device, file));
+        String joining = S1 + ":joining1";
+        CaptureRecorder.Inputs in = inputs.apply(joining);
+        assertEquals(java.util.Map.of(joining, text), in.joiningDefinitions());
+        assertEquals("{\"templateRef\":\"Joining\",\"version\":\"1.0.0\",\"sha256\":\""
+            + yggdrasil.forseti.core.canon.Canonical.digestOf(text.getBytes(StandardCharsets.UTF_8)) + "\"}", in.definitions().get(joining).toString());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> inputs.apply(T1)).getMessage().contains("a routed sample device"));
+        java.util.List<Integer> read = yggdrasil.forseti.cli.recording.RoutingManifest.read(Json.read(ROUTING.resolve("dedicated.json"))).subscribed("ot.messages");
+        String unread = java.util.stream.IntStream.range(2, 99).mapToObj(i -> S1 + ":joining" + i)
+            .filter(d -> !read.contains(yggdrasil.forseti.cli.recording.Murmur2.partition(d, 6))).findFirst().orElseThrow();
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> inputs.apply(unread)).getMessage().contains("does not subscribe"));
+    }
+
+    @Test
     void aDriveLogWithoutTheFirstStepHasNoOrigin() throws Exception {
         Path log = driveLog("{\"at\":1000,\"commits\":{\"" + S1 + "\":1794700001000},\"eventTime\":1794700001000,\"sent\":[]}");
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> LiveCapture.inputs(LiveEquipmentTest.REGISTRY, LiveEquipmentTest.DEFINITIONS,
