@@ -112,7 +112,7 @@ Forseti is implemented twice, on Apache Flink and on Kafka Streams, behind the s
 - Business assumptions of the synthetic scenario: the first scenario is a nutrunner that fails a periodic check found late; normal lateness 30 s, late burst 10 min, online correction horizon 24 h, work records 7 d, input log 30 d; p99 5 s for event-triggered rows, measured as `read_committed` visibility from the input append to the output append, for incidents and corrections on evidence that is already complete; no automatic hold release. Scale: 1,000 units, 3 stations, 2 nutrunners, 2 incident kinds.
 
 ### Non-goals
-- Writing to the plant or issuing commands; automatic hold or release (MES keeps that authority); building genealogy or issuing unit IDs (MES); tools that move between stations; real MES integration; production HA and Kubernetes; Avro and Schema Registry (JSON in the PoC; ADR-0009 already states production would use Avro and a registry); degradation or physics models; SQL or scripted rules; following a release head while running.
+- Writing to the plant or issuing commands; automatic hold or release (MES keeps that authority); building genealogy or issuing unit IDs (MES); tools that move between stations; real MES integration; production HA; running the engines on Kubernetes (the bridge has manifests in yggdrasil-integration, `deploy/bridge`); Avro and Schema Registry (JSON in the PoC; ADR-0009 already states production would use Avro and a registry); degradation or physics models; SQL or scripted rules; following a release head while running.
 
 ## Contracts
 
