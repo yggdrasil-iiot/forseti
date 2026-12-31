@@ -13,6 +13,8 @@ import org.eclipse.tahu.message.model.PropertyDataType;
 import org.eclipse.tahu.protobuf.SparkplugBProto.Payload;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /** Muninn's session contract (docs/contracts/upstream/q-wire-session.md, SB13, SB18 to SB20) and the substitute time of Q-wire v3 (W28) on
@@ -191,7 +193,7 @@ class QWireSessionTest {
         assertEquals(255, seqs(out).size());
     }
 
-    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(longs = {256, 258, 1L << 40})
+    @ParameterizedTest @ValueSource(longs = {256, 258, 1L << 40})
     void aSeqOutsideItsRangeIsMalformedAndChangesNothing(long seq) {
         List<Emitted> out = feed(cat(session(0, B1, 2), f(ddata(E, D, seq, B1 + 2500), ddeath(D, seq, B1 + 2500), dbirth(E, D2, seq, B1 + 2500), ddata(E, D, 3, B1 + 3000))));
         assertEquals(List.of("malformed", "malformed", "malformed"), reasons(out));
@@ -494,7 +496,7 @@ class QWireSessionTest {
 
     // --- the seq around a death ---
 
-    @ParameterizedTest @org.junit.jupiter.params.provider.CsvSource({"4,3,5", "255,254,0", "0,255,1"})
+    @ParameterizedTest @CsvSource({"4,3,5", "255,254,0", "0,255,1"})
     void onlyTheSeqSaysWhatWasSentBeforeTheDeath(int death, int before, int after) {
         List<Frame> l = new ArrayList<>(f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), dbirth(E, D2, 2, B1 + 1000)));
         for (int s = 3; s < (death == 0 ? 255 : before); s++) l.add(ddata(E, D2, s, B1 + 1000L * s));
@@ -506,7 +508,7 @@ class QWireSessionTest {
         assertEquals(1, downs(out).size());
     }
 
-    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(ints = {0, 128})
+    @ParameterizedTest @ValueSource(ints = {0, 128})
     void aSeqThatCannotBeToldIsNoRecord(int distance) {
         assertEquals(List.of("device-dead"), reasons(then(cat(seven(), f(born(ddeath(D, 3, B1 + 3000), 7))), born(ddata(E, D, 3 + distance, B1 + 9000), 7))));
     }
