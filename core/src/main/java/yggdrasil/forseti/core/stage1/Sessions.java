@@ -12,7 +12,9 @@ import yggdrasil.forseti.core.stage1.Coverage.Interval;
  *  {@code stale-death} opens nothing; {@code session-ambiguous {detectedEventTime}} is an unknown interval from the device's last
  *  observation before detectedEventTime to the end found by the same rule from detectedEventTime (excluding the ambiguous event's own
  *  session identity); {@code definition-changed} marks its session. An interval whose end is not after its start is empty and dropped.
- *  A session event in conflict is withdrawn. With no W1 yet an open interval is unbounded. */
+ *  A session event in conflict is withdrawn, except {@code seq-gap} and {@code session-down}, where each content counts:
+ *  {@code atSeq} runs from 0 to 255 and comes round again within a session, and two sessions born in the same millisecond with the same
+ *  bdSeq share an identity, so two contents are two losses. With no W1 yet an open interval is unbounded. */
 final class Sessions {
     record View(Map<String, List<Interval>> down, Map<String, List<Interval>> gaps, Map<String, List<Interval>> unknown, Set<String> definitionChanged) {
         List<Interval> down(String device) { return down.getOrDefault(device, List.of()); }
@@ -20,6 +22,9 @@ final class Sessions {
         List<Interval> unknown(String device) { return unknown.getOrDefault(device, List.of()); }
         boolean any() { return !down.isEmpty() || !gaps.isEmpty() || !unknown.isEmpty(); }
     }
+
+    /** The kinds that count in a conflict: withdrawing them would hide a loss (S8). */
+    private static final Set<String> EACH_CONTENT = Set.of("seq-gap", "session-down");
 
     private Sessions() {}
 
@@ -50,7 +55,7 @@ final class Sessions {
         Map<String, List<Up>> ups = new HashMap<>();
         List<Stage1State.Session> live = new ArrayList<>();
         for (Stage1State.Session x : s.sessions.values()) {
-            if (x.conflicted()) continue;
+            if (x.conflicted() && !EACH_CONTENT.contains(x.kind)) continue;
             live.add(x);
             if (x.kind.equals("session-up")) { Long at = longOrNull(x.payload().get("at")); if (at != null) ups.computeIfAbsent(x.device, k -> new ArrayList<>()).add(new Up(x.sessionKey, at)); }
         }
@@ -60,16 +65,20 @@ final class Sessions {
             JsonNode p = x.payload();
             switch (x.kind) {
                 case "seq-gap": {
-                    Long from = longOrNull(p.get("from")), to = longOrNull(p.get("to"));
-                    // closed and reversal-normalised: every instant from the earlier to the later bound, never dropped (spec 273, 515)
-                    if (from != null && to != null) add(gaps, x.device, new Interval(Math.min(from, to), Math.max(from, to) + 1));
+                    for (Stage1State.SessionDelivery d : x.list) {   // one per content
+                        Long from = longOrNull(d.payload().get("from")), to = longOrNull(d.payload().get("to"));
+                        // closed and reversal-normalised: every instant from the earlier to the later bound, never dropped (spec 273, 515)
+                        if (from != null && to != null) add(gaps, x.device, new Interval(Math.min(from, to), Math.max(from, to) + 1));
+                    }
                     break;
                 }
                 case "session-down": {
-                    Long from = longOrNull(p.get("from"));
-                    if (from == null) break;
-                    long end = nextUp(ups.get(x.device), x.sessionKey, Math.max(from, birthOf(x)), open);
-                    if (end > from) { add(down, x.device, new Interval(from, end)); add(gaps, x.device, new Interval(from, end)); }
+                    for (Stage1State.SessionDelivery d : x.list) {   // one per content, each with an end of its own
+                        Long from = longOrNull(d.payload().get("from"));
+                        if (from == null) continue;
+                        long end = nextUp(ups.get(x.device), x.sessionKey, Math.max(from, birthOf(x)), open);
+                        if (end > from) { add(down, x.device, new Interval(from, end)); add(gaps, x.device, new Interval(from, end)); }
+                    }
                     break;
                 }
                 case "session-ambiguous": {
