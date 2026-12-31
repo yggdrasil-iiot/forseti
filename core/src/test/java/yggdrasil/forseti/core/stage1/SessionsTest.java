@@ -34,6 +34,19 @@ class SessionsTest {
         assertEquals(List.of(new Interval(5_000, 8_000)), v.gaps(DEV));
     }
 
+    /** Two sessions born in one millisecond with one bdSeq share an identity: both ends count, each closed by the first birth after it. */
+    @Test void twoDownsWithOneIdentityEachHaveAnIntervalOfTheirOwn() {
+        for (long[] from : new long[][] {{10, 100}, {100, 10}}) {
+            Stage1State s = state();
+            down(s, from[0], 1, 0); up(s, 50, 50, 1);
+            ObjectNode other = Json.object().put("from", from[1]).putNull("to");
+            s.sessions.values().iterator().next().list.add(new Stage1State.SessionDelivery(null, other, other.toString(), "1".repeat(64), "jcs", null));
+            Sessions.View v = Sessions.view(s, 1_000L);
+            assertEquals(List.of(new Interval(10, 50), new Interval(100, 1_000)), v.down(DEV));
+            assertEquals(v.down(DEV), v.gaps(DEV));
+        }
+    }
+
     @Test void theDeadSessionsOwnSessionUpNeverEndsItsInterval() {
         // a no-telemetry session: its down's from is its birth, the instant of its own session-up
         Stage1State s = state();

@@ -298,6 +298,21 @@ class Stage1OccupancyJoinTest {
         }
     }
 
+    /** Two sessions born in the same millisecond with the same bdSeq share an identity: the end of one does not hide the end of the other. */
+    @Test void twoSessionDownsWithOneIdentityBothCount() {
+        for (int[] order : new int[][] {{0, 1}, {1, 0}, {0, 1, 0, 1}}) {
+            Driver d = baseline();
+            ObjectNode in = Json.putSafe(Json.object(), "from", T + 20_000).putNull("to"), out = Json.putSafe(Json.object(), "from", T + 900_000).putNull("to");
+            List<Inputs.InputRecord> sent = new ArrayList<>();
+            for (int i : order) sent.add(d.input(SES, session(NR1, "session-down", 4, i == 0 ? in : out)));
+            d.cut();
+            for (Inputs.InputRecord x : sent.subList(0, 2)) assertEquals(Disposition.Reason.IDENTITY_CONFLICT, d.disposition(x, "event").body().reason());
+            JsonNode w = d.workRecord("occ-1");
+            assertTrue(reasons(w).contains("session-gap"), reasons(w).toString());
+            assertEquals(1, evidence(w, NR1).get("coverage").get("sessionGaps").longValue());
+        }
+    }
+
     static ObjectNode death(long detected) {
         ObjectNode p = Json.putSafe(Json.object(), "detectedEventTime", detected);
         Json.putSafe(p, "rawPublishTs", detected - 1000).put("bdSeq", 0).put("payloadDigest", "ab".repeat(32));

@@ -224,6 +224,32 @@ def test_two_seq_gaps_with_one_identity_both_count(order):
     assert evidence(w, NR1)["coverage"]["sessionGaps"] == 1
 
 
+@pytest.mark.parametrize("order", [(0, 1), (1, 0), (0, 1, 0, 1)])
+def test_two_session_downs_with_one_identity_both_count(order):
+    # two sessions born in the same millisecond with the same bdSeq share an identity: the end of one does not hide the end of the other
+    downs = [{"from": T + 20_000, "to": None}, {"from": T + 900_000, "to": None}]
+    d = baseline(settle=False)
+    sent = [d.input(SESSIONS, session(NR1, "session-down", 4, downs[i])) for i in order]
+    d.cut(T + 60_000 + L)
+    assert all(d.dispositions(x) == [("event", "conflict", "identity-conflict")] for x in sent)
+    w = d.work("occ-1")
+    alone = baseline(settle=False)   # the one inside the visit, with no conflict
+    alone.input(SESSIONS, session(NR1, "session-down", 4, downs[0]))
+    alone.cut(T + 60_000 + L)
+    assert "session-gap" in w["insufficiencyReasons"]
+    assert w["insufficiencyReasons"] == alone.work("occ-1")["insufficiencyReasons"]
+    assert evidence(w, NR1)["coverage"]["sessionGaps"] == 1
+
+
+def test_two_downs_with_one_identity_each_have_an_end_of_their_own():
+    d = baseline(settle=False)
+    for frm in (T + 10_000, T + 40_000):
+        d.input(SESSIONS, session(NR1, "session-down", 4, {"from": frm, "to": None}))
+    d.input(SESSIONS, dict(session(NR1, "session-up", 1, {"at": T + 20_000, "rebirth": False}), birthPublishTs=T + 20_000, bdSeq=1))
+    d.cut(T + 60_000 + L)
+    assert evidence(d.work("occ-1"), NR1)["coverage"]["sessionGaps"] == 2
+
+
 def test_a_stale_death_changes_nothing():
     a = baseline()
     d = baseline(settle=False)
