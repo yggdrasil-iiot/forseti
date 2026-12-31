@@ -196,6 +196,7 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
   `live-loop-run`. Job `candidate`: builds the candidate lock's jars, signs the definitions, runs the offline check, then the runner in
   candidate mode, and uploads `build/full-loop-candidate/`, `build/signed-fixtures/` and `build/live-jars-candidate/` as
   `live-loop-candidate-run`. Both run nightly; on demand `mode` picks one. Not a required check; commits nothing.
+- When the drive stops because a scan may have been missed, the job runs the full loop once more into a second directory with the `-retry` suffix. Both directories are uploaded, and the job summary says that it ran twice. Every other failure ends the job at once, including a first run whose teardown left processes or containers.
 
 ## Triage
 

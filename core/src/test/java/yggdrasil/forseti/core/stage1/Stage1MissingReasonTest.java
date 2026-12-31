@@ -20,7 +20,7 @@ import yggdrasil.forseti.core.journal.Disposition;
 /** Q-wire v1 W8 (docs/contracts/upstream/q-wire.md) leaves the verdict on an explicit missing reading to each consumer. Owner decision
  *  2026-12-17: Forseti keeps refusing a member whose {@code value} is null ({@code rejected schema-invalid}, {@code refs.check = value})
  *  and records the member's {@code missingReason} in the refusal's {@code refs}: the raw string as {@code missingReason} and whether it
- *  is one of the contract's five reasons as {@code missingReasonKnown}. An unknown string is recorded too. oracle/tests/test_stage1.py
+ *  is one of the contract's reasons as {@code missingReasonKnown}. An unknown string is recorded too. oracle/tests/test_stage1.py
  *  builds the same message and pins the same {@link #MEMBER_BODIES_DIGEST}. */
 class Stage1MissingReasonTest {
     static final String MSG = InputParser.MESSAGES;
@@ -76,7 +76,7 @@ class Stage1MissingReasonTest {
             d.cut();
             assertEquals(refs(reason, true), d.disposition(r, "member:Torque").body().refs(), reason);
         }
-        assertEquals(List.of("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch"), Inputs.Q_WIRE_MISSING_REASONS);
+        assertEquals(List.of("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch", "member-absent", "duplicate-name"), Inputs.Q_WIRE_MISSING_REASONS);
     }
 
     @Test void aMemberWithAValueIsJudgedAsBeforeEvenWithAStrayReason() {

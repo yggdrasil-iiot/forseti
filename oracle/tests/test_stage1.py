@@ -984,7 +984,8 @@ def test_a_missing_member_stays_refused_and_carries_its_missing_reason():
     assert digest(bodies) == MISSING_MEMBER_BODIES_DIGEST
 
 
-@pytest.mark.parametrize("reason", ["read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch"])
+@pytest.mark.parametrize("reason", ["read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch",
+                                    "member-absent", "duplicate-name"])
 def test_every_contract_missing_reason_is_known(reason):
     d = Driver()
     r = d.input(MESSAGES, d.message(NR1, T, [_missing("Torque", reason), member("Running", True, 0, T)]))

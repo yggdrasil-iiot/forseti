@@ -7,6 +7,7 @@ import java.util.List;
 import org.eclipse.tahu.message.SparkplugBPayloadDecoder;
 import org.eclipse.tahu.message.model.Metric;
 import org.eclipse.tahu.message.model.MetricDataType;
+import org.eclipse.tahu.message.model.PropertyDataType;
 import org.eclipse.tahu.message.model.PropertySet;
 import org.eclipse.tahu.message.model.PropertyValue;
 import org.eclipse.tahu.message.model.SparkplugBPayload;
@@ -36,6 +37,9 @@ final class SparkplugPayloads {
     /** Q-wire v2 draft (Muninn's q-wire-v2.md): the properties of a numbered DDATA and of a replayed one. */
     static final String SAMPLE_STREAM = "sample_stream", SAMPLE_SEQ = "sample_seq", DEFINITION_SHA256 = "definition_sha256",
         SAMPLED_AT = "sampled_at";
+    /** Q-wire v3 (docs/contracts/upstream/q-wire-v3.md, W25, W28): the metric's timestamp is the start of Muninn's read, not a source
+     *  timestamp. The key alone decides. */
+    static final String TIMESTAMP_ORIGIN = "timestamp_origin", READ_START = "muninn-read-start";
 
     private SparkplugPayloads() {}
 
@@ -45,11 +49,13 @@ final class SparkplugPayloads {
         Malformed(String m, Throwable c) { super(m, c); }
     }
 
-    /** One metric: its name (null for an alias-only metric), Tahu type and value, and its own timestamp only when the wire carries a usable one. */
+    /** One metric: its name (null for an alias-only metric), Tahu type and value, and its own timestamp only when the wire carries a usable
+     *  one that is a source timestamp (a metric with {@code timestamp_origin} has none). */
     record DecodedMetric(String name, boolean aliasOnly, MetricDataType type, Object value, boolean isNull, Long timestamp, PropertySet properties, boolean historical) {}
 
-    /** A decoded payload: timestamp and seq as on the wire (null when absent or unusable), and its metrics in wire order. */
-    record Decoded(Long timestamp, Long seq, List<DecodedMetric> metrics) {
+    /** A decoded payload: timestamp and seq as on the wire (null when absent or unusable), its metrics in wire order, its birth number
+     *  (null when it carries none or a faulty one), and how many metrics carry a broken {@code timestamp_origin}. */
+    record Decoded(Long timestamp, Long seq, List<DecodedMetric> metrics, BirthNumber birth, int brokenOrigins) {
         boolean aliasOnly() { for (DecodedMetric m : metrics) if (m.aliasOnly()) return true; return false; }
         DecodedMetric metric(String name) { for (DecodedMetric m : metrics) if (name.equals(m.name())) return m; return null; }
     }
@@ -60,8 +66,11 @@ final class SparkplugPayloads {
         catch (Exception e) { throw new Malformed("not a Sparkplug B payload: " + e.getMessage(), e); }
         Long ts = proto.hasTimestamp() ? integral(proto.getTimestamp()) : null;
         Long seq = proto.hasSeq() ? integral(proto.getSeq()) : null;
+        if (seq == null && proto.hasSeq()) seq = Records.MAX_SAFE;   // present and out of range is not absent: the bridge refuses it
         boolean aliasOnly = false;
+        int broken = 0;
         for (SparkplugBProto.Payload.Metric m : proto.getMetricsList()) {
+            if (m.getProperties().getKeysList().contains(TIMESTAMP_ORIGIN) && brokenOrigin(m)) broken++;
             if (!m.hasName()) {
                 if (!m.hasAlias()) throw new Malformed("a metric with neither name nor alias");
                 aliasOnly = true;
@@ -72,7 +81,7 @@ final class SparkplugPayloads {
             // Without a name Tahu cannot resolve the type of a data metric; the frame is refused whole, so only presence is kept.
             for (SparkplugBProto.Payload.Metric m : proto.getMetricsList())
                 out.add(new DecodedMetric(m.hasName() ? m.getName() : null, !m.hasName(), null, null, false, m.hasTimestamp() ? integral(m.getTimestamp()) : null, null, m.getIsHistorical()));
-            return new Decoded(ts, seq, List.copyOf(out));
+            return new Decoded(ts, seq, List.copyOf(out), BirthNumber.of(proto), broken);
         }
         SparkplugBPayload payload;
         try { payload = new SparkplugBPayloadDecoder().buildFromByteArray(raw, null); }
@@ -82,10 +91,20 @@ final class SparkplugPayloads {
         for (int i = 0; i < metrics.size(); i++) {
             Metric m = metrics.get(i);
             SparkplugBProto.Payload.Metric w = proto.getMetrics(i);
+            boolean marked = w.getProperties().getKeysList().contains(TIMESTAMP_ORIGIN);
             out.add(new DecodedMetric(w.getName(), false, m.getDataType(), m.getValue(), Boolean.TRUE.equals(m.isNull()),
-                w.hasTimestamp() ? integral(w.getTimestamp()) : null, m.getProperties(), w.getIsHistorical()));
+                w.hasTimestamp() && !marked ? integral(w.getTimestamp()) : null, m.getProperties(), w.getIsHistorical()));
         }
-        return new Decoded(ts, seq, List.copyOf(out));
+        return new Decoded(ts, seq, List.copyOf(out), BirthNumber.of(proto), broken);
+    }
+
+    /** A mark that is repeated, has another value or type, or has no timestamp beside it (W28): still no source timestamp. */
+    private static boolean brokenOrigin(SparkplugBProto.Payload.Metric m) {
+        List<String> keys = m.getProperties().getKeysList();
+        int at = keys.indexOf(TIMESTAMP_ORIGIN);
+        if (!m.hasTimestamp() || at != keys.lastIndexOf(TIMESTAMP_ORIGIN) || at >= m.getProperties().getValuesCount()) return true;
+        SparkplugBProto.Payload.PropertyValue v = m.getProperties().getValues(at);
+        return v.getIsNull() || v.getType() != PropertyDataType.String.toIntValue() || !READ_START.equals(v.getStringValue());
     }
 
     /** An integral metric or property value as a non-negative long; null when it is absent, not integral or out of range. */
