@@ -282,6 +282,22 @@ class Stage1OccupancyJoinTest {
         assertEquals(1, w.get("coverage").get("sessionGaps").longValue());
     }
 
+    /** atSeq comes round again after 256 messages, so two losses of one session can share an identity: neither hides the other. */
+    @Test void twoSeqGapsWithOneIdentityBothCount() {
+        for (boolean first : new boolean[] {true, false}) {   // the gap inside the visit comes first, then last
+            Driver d = baseline();
+            ObjectNode in = Json.putSafe(Json.putSafe(Json.object(), "from", T + 20_000), "to", T + 25_000).put("missing", 1);
+            ObjectNode out = Json.putSafe(Json.putSafe(Json.object(), "from", T + 900_000), "to", T + 901_000).put("missing", 1);
+            Inputs.InputRecord a = d.input(SES, session(NR1, "seq-gap", 4, first ? in : out));
+            Inputs.InputRecord b = d.input(SES, session(NR1, "seq-gap", 4, first ? out : in));
+            d.cut();
+            for (Inputs.InputRecord x : List.of(a, b)) assertEquals(Disposition.Reason.IDENTITY_CONFLICT, d.disposition(x, "event").body().reason());
+            JsonNode w = d.workRecord("occ-1");
+            assertEquals(List.of("session-gap"), reasons(w));
+            assertEquals(1, evidence(w, NR1).get("coverage").get("sessionGaps").longValue());
+        }
+    }
+
     static ObjectNode death(long detected) {
         ObjectNode p = Json.putSafe(Json.object(), "detectedEventTime", detected);
         Json.putSafe(p, "rawPublishTs", detected - 1000).put("bdSeq", 0).put("payloadDigest", "ab".repeat(32));

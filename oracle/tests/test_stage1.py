@@ -211,6 +211,19 @@ def test_a_seq_gap_overlapping_the_visit_is_insufficient_session_gap():
     assert evidence(w, NR1)["coverage"]["sessionGaps"] == 1 and w["coverage"]["sessionGaps"] == 1
 
 
+@pytest.mark.parametrize("order", [(0, 1), (1, 0), (0, 1, 0)])
+def test_two_seq_gaps_with_one_identity_both_count(order):
+    # atSeq comes round again after 256 messages, so two losses of one session can share an identity: neither hides the other
+    gaps = [{"from": T + 20_000, "to": T + 25_000, "missing": 1}, {"from": T + 900_000, "to": T + 901_000, "missing": 1}]
+    d = baseline(settle=False)
+    for i in order:
+        d.input(SESSIONS, session(NR1, "seq-gap", 4, gaps[i]))
+    d.cut(T + 60_000 + L)
+    w = d.work("occ-1")
+    assert w["insufficiencyReasons"] == ["session-gap"]
+    assert evidence(w, NR1)["coverage"]["sessionGaps"] == 1
+
+
 def test_a_stale_death_changes_nothing():
     a = baseline()
     d = baseline(settle=False)

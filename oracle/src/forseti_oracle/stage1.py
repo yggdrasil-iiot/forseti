@@ -358,7 +358,7 @@ def _session_identity(e) -> tuple:
 
 
 def sessions_of(events: list, last_obs_before, w1) -> DeviceSessions:
-    """``events``: the accepted session events of one device. ``last_obs_before(t)`` gives the device's last valid observation time
+    """``events``: the session events of one device that count: the accepted ones, and every ``seq-gap`` of an identity in conflict. ``last_obs_before(t)`` gives the device's last valid observation time
     before ``t`` (None when there is none). A session-down or unknown interval ends at the ``at`` of the first session-up of a different
     session identity (edge, device, birthPublishTs, bdSeq) with ``at >= max(from, birthPublishTs)``, whatever ``w1``; it ends at ``w1``
     only while there is none. A seq-gap covers ``[min(from, to), max(from, to) + 1)``. A session-down or unknown interval whose end is
@@ -692,10 +692,20 @@ class Stage1:
                     continue
                 messages.append((d, m))
         session_devices = {d.read.parsed.device for d in order if d.topic == SESSIONS and not d.read.rejected}
+        gap_seen: set[tuple] = set()
         for disp in disps:
-            if disp.delivery.topic == SESSIONS and disp.disposition == "accepted":
-                s = disp.delivery.read.parsed
-                sessions.setdefault(s.device, []).append((disp.delivery.cut, s))
+            if disp.delivery.topic != SESSIONS:
+                continue
+            s = disp.delivery.read.parsed
+            if disp.disposition == "conflict" and s.kind == "seq-gap":
+                # atSeq runs from 0 to 255 and comes round again within a session: two gaps with one identity are two losses (S8)
+                content = (canon.canonical_bytes(disp.identity), disp.delivery.read.payload_digest)
+                if content in gap_seen:
+                    continue
+                gap_seen.add(content)
+            elif disp.disposition != "accepted":
+                continue
+            sessions.setdefault(s.device, []).append((disp.delivery.cut, s))
 
         # samples: one per member of an accepted message; a definition-changed session rejects its messages
         changed = {(s.edge, s.device, s.birthPublishTs, s.bdSeq) for ss in sessions.values() for _, s in ss if s.kind == "definition-changed"}
