@@ -225,8 +225,10 @@ def measurement_value(v):
         return math.inf if v >= 0 else -math.inf
 
 
-# The five ``missing_reason`` values of Muninn's Q-wire v1 contract (docs/contracts/upstream/q-wire.md), in table order.
-Q_WIRE_MISSING_REASONS = ("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch")
+# The ``missing_reason`` values of Muninn's Q-wire contract: the five of v1 (docs/contracts/upstream/q-wire.md) in table order, then the
+# two of v3 (q-wire-v3.md, W32).
+Q_WIRE_MISSING_REASONS = ("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch",
+                          "member-absent", "duplicate-name")
 
 
 def _missing_reason(check: str | None, m: dict) -> str | None:

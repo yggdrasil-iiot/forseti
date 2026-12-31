@@ -22,10 +22,12 @@ public final class RunRecord {
     private String outcome = "running";
     private String failure;
 
-    private long connectionsLost;
+    private long connectionsLost, brokenTimestampOrigins;
 
     void frame() { frames++; }
     void connectionLost() { connectionsLost++; }
+    /** @param n metrics with a broken {@code timestamp_origin} (Q-wire v3, W28) */
+    public void brokenTimestampOrigins(long n) { brokenTimestampOrigins = n; }
     void written(Records.Out r) {
         written.merge(r.topic(), 1L, Long::sum);
         String reason = r.headers().get(Records.H_REASON);
@@ -53,6 +55,7 @@ public final class RunRecord {
         m.put("stages", s);
         m.put("frames", frames);
         if (connectionsLost > 0) m.put("connectionsLost", connectionsLost);   // only a --reconnect run survives one
+        if (brokenTimestampOrigins > 0) m.put("brokenTimestampOrigins", brokenTimestampOrigins);
         m.put("written", written);
         m.put("deadLetters", deadLetters);
         m.put("routing", routed);

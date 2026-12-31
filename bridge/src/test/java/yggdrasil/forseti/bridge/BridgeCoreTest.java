@@ -190,8 +190,9 @@ class BridgeCoreTest {
             new Frame("spBv1.0/line2/DDATA", new byte[0], 2),
             new Frame("other/topic", new byte[] {1}, 3),
             new Frame("spBv1.0/line2/NDATA/" + E + "/" + D, new byte[0], 4),
-            new Frame(topic("DDEATH", E, D), empty(), 5)));
-        assertEquals(List.of("malformed", "malformed", "malformed", "malformed", "unsupported-message-type"),
+            new Frame(topic("DDEATH", E, D), empty(), 5),
+            new Frame(topic("NOTHING", E), empty(), 6)));
+        assertEquals(List.of("malformed", "malformed", "malformed", "malformed", "malformed", "unsupported-message-type"),
             only(out, Emitted.DeadLetter.class).stream().map(Emitted.DeadLetter::reason).toList());
     }
 

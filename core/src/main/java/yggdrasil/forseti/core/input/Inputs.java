@@ -19,8 +19,10 @@ public final class Inputs {
         /** Whether {@code missingReason} is one of {@link #Q_WIRE_MISSING_REASONS}; an unknown string is still recorded. */
         public boolean missingReasonKnown() { return missingReason != null && Q_WIRE_MISSING_REASONS.contains(missingReason); }
     }
-    /** The five {@code missing_reason} values of Muninn's Q-wire v1 contract (docs/contracts/upstream/q-wire.md), in table order. */
-    public static final List<String> Q_WIRE_MISSING_REASONS = List.of("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch");
+    /** The {@code missing_reason} values of Muninn's Q-wire contract: the five of v1 (docs/contracts/upstream/q-wire.md) in table order,
+     *  then the two of v3 (q-wire-v3.md, W32). */
+    public static final List<String> Q_WIRE_MISSING_REASONS = List.of("read-failed", "read-timeout", "status-absent", "value-absent", "type-mismatch",
+        "member-absent", "duplicate-name");
     /** {@code recordKind} is non-null for a joining record (Q-wire event v2): an event, whose members are never samples. */
     public record ProcessMessage(String edge, String device, long birthPublishTs, long bdSeq, long seq, long publishTs, Long bridgeReceivedAt,
                                  String definitionSha256, List<Member> members, List<MemberRejection> rejectedMembers, SampleNumber number, String recordKind) {

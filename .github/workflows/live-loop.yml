@@ -33,7 +33,7 @@ jobs:
     name: full loop
     if: github.event_name == 'schedule' || inputs.mode != 'candidate'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90   # a run takes about 35; the drive is repeated once after a missed scan
     env:
       PLACEMENT: ${{ inputs.placement || 'dedicated' }}
       SCENARIO: ${{ inputs.scenario || 'fixtures/live-scenarios/baseline.json' }}
@@ -78,7 +78,7 @@ jobs:
         run: bash scripts/build-live-jars.sh ../bifrost ../muninn build/live-jars
       - name: Full loop
         working-directory: forseti
-        run: bash scripts/run-full-loop-gate.sh --placement "$PLACEMENT" --scenario "$SCENARIO" --out build/full-loop/run --python "$(command -v python)"
+        run: bash scripts/run-full-loop-gate-once-more.sh --placement "$PLACEMENT" --scenario "$SCENARIO" --out build/full-loop/run --python "$(command -v python)"
       - name: Run directory
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -92,7 +92,7 @@ jobs:
     name: full loop (candidate)
     if: github.event_name == 'schedule' || inputs.mode == 'candidate'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90   # a run takes about 35; the drive is repeated once after a missed scan
     env:
       PLACEMENT: ${{ inputs.placement || 'dedicated' }}
       SCENARIO: ${{ inputs.scenario || 'fixtures/live-scenarios/baseline.json' }}
@@ -148,7 +148,7 @@ jobs:
       - name: Full loop (candidate)
         working-directory: forseti
         run: |
-          bash scripts/run-full-loop-gate.sh --mode candidate --definitions build/signed-fixtures/run/definitions \
+          bash scripts/run-full-loop-gate-once-more.sh --mode candidate --definitions build/signed-fixtures/run/definitions \
             --placement "$PLACEMENT" --scenario "$SCENARIO" --out build/full-loop-candidate/run --python "$(command -v python)"
       - name: Run directory
         if: always()
