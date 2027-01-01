@@ -85,7 +85,7 @@ class BridgeCoreTest {
 
     @Test
     void sessionUpCarriesTheBirthTimeAndTheRebirthFlag() {
-        List<Emitted> out = feed(cat(session(0, B1, 2), List.of(ncmdRebirth(E), nbirth(E, 0, B2), dbirth(E, D, 1, B2 + 1000))));
+        List<Emitted> out = feed(cat(session(0, B1, 2), List.of(ncmdRebirth(E, B2), nbirth(E, 0, B2), dbirth(E, D, 1, B2 + 1000))));
         List<Emitted.SessionEvent> ups = only(out, Emitted.SessionEvent.class);
         assertEquals(Map.of("at", B1, "rebirth", false), ups.get(0).payload());
         assertEquals(Map.of("at", B2, "rebirth", true), ups.get(1).payload());
