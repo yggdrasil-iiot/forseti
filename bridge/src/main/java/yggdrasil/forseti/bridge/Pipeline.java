@@ -16,6 +16,7 @@ public final class Pipeline {
     private final RunRecord run;
     private final RawFrameLog log;
     private final Consumer<Emitted.SessionEvent> sessions;
+    private SessionStore store;
 
     /** @param log the raw-frame log, or null when the run keeps none */
     public Pipeline(BridgeCore core, List<Stage> stages, Sink sink, Records.Topics topics, RunRecord run, RawFrameLog log) {
@@ -40,6 +41,13 @@ public final class Pipeline {
         this.log = log;
     }
 
+    /** Keeps the open sessions in {@code store}. The stages are injections of a test and hold records back, which the store does not know. */
+    Pipeline keep(SessionStore store) {
+        if (!inputs.isEmpty() || !stages.isEmpty()) throw new IllegalStateException("a session store with a stage");
+        this.store = store;
+        return this;
+    }
+
     public List<InputStage> inputs() { return inputs; }
     public List<Stage> stages() { return stages; }
     public RunRecord run() { return run; }
@@ -49,7 +57,9 @@ public final class Pipeline {
         if (f.isConnectionLost()) {
             run.connectionLost();
             if (log != null) log.append(f);
-            through(0, core.connectionLost(), now);
+            List<Emitted> l = core.connectionLost();
+            if (store != null) store.before(core.edges(), l, core);
+            through(0, l, now);
             return;
         }
         run.frame();
@@ -65,12 +75,19 @@ public final class Pipeline {
             for (Frame x : cur) next.addAll(inputs.get(i).apply(x));
             cur = next;
         }
-        for (Frame x : cur) through(0, core.accept(x), now);
+        for (Frame x : cur) {
+            List<Emitted> l = core.accept(x);
+            SparkplugTopic t = store == null ? null : SparkplugTopic.parse(x.topic());
+            if (t != null) store.before(java.util.Set.of(t.edgeKey()), l, core);
+            through(0, l, now);
+        }
+        if (store != null) store.tick(now, core);
     }
 
     /** Lets time pass: a hold window that has ended releases its records. */
     public void tick(long now) {
         for (int i = 0; i < stages.size(); i++) through(i + 1, stages.get(i).tick(now), now);
+        if (store != null) store.tick(now, core);
     }
 
     /** End of the run: every held frame and record is released and written, then every write is acknowledged. */
@@ -78,6 +95,7 @@ public final class Pipeline {
         for (int i = 0; i < inputs.size(); i++) frames(i + 1, inputs.get(i).drain(), now);
         for (int i = 0; i < stages.size(); i++) through(i + 1, stages.get(i).drain(now), now);
         sink.flush();
+        if (store != null) store.stop(core);
     }
 
     private void through(int from, List<Emitted> records, long now) {
@@ -89,7 +107,7 @@ public final class Pipeline {
         }
         for (Emitted e : cur) {
             Records.Out r = Records.encode(e, topics);
-            sink.send(r);
+            if (store == null) sink.send(r); else sink.send(r, store.sending(e));
             run.written(r);
             if (sessions != null && e instanceof Emitted.SessionEvent se) sessions.accept(se);
         }

@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
  *   [--messages-topic ot.messages] [--sessions-topic ot.sessions] [--dead-letter-topic ot.dead-letter]
  *   [--hold-ms N [--hold-start-ms M]] [--source-offset-ms N] [--hold-death edge] [--raw-log frames.jsonl] [--run-record run.json]
  *   [--queue 10000] [--buffer-bytes 33554432] [--stop-file stop] [--reconnect true]
+ *   [--session-store dir [--close-sessions true] [--discard-session-store true]]
  * </pre>
  * Without {@code --reconnect true} a lost MQTT connection fails the run. With it the bridge writes a {@code session-down} for every open
  * session, connects again until it succeeds (also at the start) and treats the data of each edge as birthless until its next NBIRTH; a
@@ -34,6 +35,10 @@ import java.util.concurrent.TimeUnit;
  * for every session event it writes; a runner starts the publishers only after that line, so
  * no birth precedes the subscription. {@code --stop-file} is the stop signal of a runner that cannot deliver SIGTERM to a JVM (on
  * Windows a terminated process runs no shutdown hook): the bridge checks for the file between frames and stops as on SIGTERM.
+ * With {@code --session-store} the bridge keeps its open sessions in that directory. At its start it ends the sessions the run before left
+ * open, with a {@code session-down} each, before it takes a frame; a stop writes nothing. {@code --close-sessions true} does only that
+ * and exits. A damaged store, or one of another broker, client id or topic, stops the start with exit 2, unless
+ * {@code --discard-session-store true} sets that file aside. One bridge at a time may use a store.
  * {@code pins.json} is a JSON object from device to the pinned {@code definitionSha256}. With {@code --routing} (the routing manifest,
  * which preflight always passes) every routed device must have a pin, or the bridge exits 2 naming the devices; without it the run
  * record lists the devices that came up unpinned. {@code joining.json} is a JSON array of the devices that send joining results (Q-wire
@@ -53,10 +58,14 @@ public final class BridgeMain {
         }
         for (String k : a.keySet())
             if (!List.of("mqtt", "kafka", "client-id", "pins", "routing", "joining-devices", "messages-topic", "sessions-topic", "dead-letter-topic", "hold-ms", "hold-start-ms",
-                "source-offset-ms", "hold-death", "raw-log", "run-record", "queue", "buffer-bytes", "stop-file", "reconnect").contains(k)) usage("unknown option --" + k);
+                "source-offset-ms", "hold-death", "raw-log", "run-record", "queue", "buffer-bytes", "stop-file", "reconnect", "session-store", "close-sessions", "discard-session-store").contains(k)) usage("unknown option --" + k);
         if (!a.containsKey("mqtt") || !a.containsKey("kafka")) usage("--mqtt and --kafka are required");
         if (a.containsKey("hold-start-ms") && !a.containsKey("hold-ms")) usage("--hold-start-ms needs --hold-ms");
-        if (a.containsKey("reconnect") && !List.of("true", "false").contains(a.get("reconnect"))) usage("--reconnect takes true or false");
+        for (String k : List.of("reconnect", "close-sessions", "discard-session-store"))
+            if (a.containsKey(k) && !List.of("true", "false").contains(a.get(k))) usage("--" + k + " takes true or false");
+        boolean closeOnly = Boolean.parseBoolean(a.get("close-sessions"));
+        if (!a.containsKey("session-store") && (a.containsKey("close-sessions") || a.containsKey("discard-session-store"))) usage("--close-sessions and --discard-session-store need --session-store");
+        if (a.containsKey("session-store")) for (String k : List.of("hold-ms", "source-offset-ms", "hold-death")) if (a.containsKey(k)) usage("--session-store does not go with --" + k);
         boolean reconnect = Boolean.parseBoolean(a.get("reconnect"));
         String clientId = a.getOrDefault("client-id", "forseti-bridge");
         Records.Topics topics = new Records.Topics(a.getOrDefault("messages-topic", Records.Topics.DEFAULT.messages()),
@@ -79,6 +88,18 @@ public final class BridgeMain {
         if (!unpinnedJoining.isEmpty()) usage("joining devices without a pin: " + String.join(", ", unpinnedJoining));
         BridgeCore core = new BridgeCore(pins, joining);
 
+        SessionStoreFile storeFile = null;
+        if (a.containsKey("session-store")) try {
+            storeFile = new SessionStoreFile(Path.of(a.get("session-store")), Map.of("mqtt", a.get("mqtt"), "filter", MqttSource.FILTER, "kafka", a.get("kafka"),
+                "clientId", clientId, "messages", topics.messages(), "sessions", topics.sessions(), "deadLetter", topics.deadLetter()));
+            try { storeFile.read(); }
+            catch (SessionStoreFile.Unusable e) {
+                if (!Boolean.parseBoolean(a.get("discard-session-store"))) usage(e.getMessage());
+                System.err.println("[BRIDGE] " + e.getMessage() + "; kept as " + storeFile.setAside() + ", no session of it is ended");
+            }
+        } catch (java.io.IOException e) { usage(e.getMessage()); }
+        SessionStore store = storeFile == null ? null : new SessionStore(storeFile, topics);
+
         RunRecord run = new RunRecord();
         FrameQueue queue = new FrameQueue(Integer.parseInt(a.getOrDefault("queue", "10000")), 10_000);
         CountDownLatch done = new CountDownLatch(1);
@@ -92,7 +113,11 @@ public final class BridgeMain {
         try (KafkaSink sink = KafkaSink.connect(a.get("kafka"), clientId, Long.parseLong(a.getOrDefault("buffer-bytes", "33554432")));
              RawFrameLog log = a.containsKey("raw-log") ? new RawFrameLog(Path.of(a.get("raw-log"))) : null) {
             Pipeline pipeline = new Pipeline(core, inputs, stages, sink, topics, run, log, BridgeMain::printSession);
-            try (MqttSource source = new MqttSource(a.get("mqtt"), clientId, queue, System::currentTimeMillis, reconnect, () -> {
+            if (store != null) {
+                store.recover(sink, run, BridgeMain::printSession);
+                pipeline.keep(store);
+            }
+            if (!closeOnly) try (MqttSource source = new MqttSource(a.get("mqtt"), clientId, queue, System::currentTimeMillis, reconnect, () -> {
                 System.out.println("[BRIDGE] subscribed " + MqttSource.FILTER + " on " + a.get("mqtt"));
                 System.out.flush();
             })) {
@@ -116,7 +141,10 @@ public final class BridgeMain {
             run.brokenTimestampOrigins(core.brokenTimestampOrigins());
             run.lateRebirths(core.lateRebirths());
             run.otherStreams(core.otherStreams());
+            run.held(core.held());
+            if (store != null) run.store(store.record());
             if (runRecord != null) run.write(runRecord, inputs, stages);
+            if (storeFile != null) storeFile.close();
             done.countDown();
         }
         if (exit != 0) Runtime.getRuntime().halt(exit);

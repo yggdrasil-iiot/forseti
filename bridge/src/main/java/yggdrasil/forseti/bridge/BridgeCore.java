@@ -249,6 +249,62 @@ public final class BridgeCore {
         }
     }
 
+    /** A session that nothing has ended, and where its end would start if it ended now. */
+    record Open(String edge, String device, long birth, long bdSeq, long atSeq, long from) {}
+
+    /** A gap of an open session that waits for its end. With {@code to}, the gap of the time after a missing NBIRTH was signalled, which
+     *  reaches over the whole range and the end. */
+    record OpenGap(String edge, String device, long birth, long bdSeq, long atSeq, long missing, long from, Long to) {
+        /** Its seq-gap when the session ends at {@code at}. */
+        Emitted.SessionEvent end(long at) {
+            if (to == null) return gapEvent(edge, device, birth, bdSeq, atSeq, missing, from, at);
+            return gapEvent(edge, device, birth, bdSeq, atSeq, missing, Math.min(from, at), Math.max(to, at));
+        }
+    }
+
+    Set<String> edges() { return edges.keySet(); }
+
+    /** The open sessions of an edge: those of its current connection. An earlier connection that still waits for its death gives a
+     *  stale-death at most, which opens no interval. */
+    List<Open> open(String edgeKey) {
+        Edge e = edges.get(edgeKey);
+        List<Open> l = new ArrayList<>();
+        if (e != null && e.current != null && !e.current.ended)
+            e.current.devices.forEach((d, m) -> l.add(new Open(e.id, d, m.birth, e.current.bdSeq, m.seq, m.of(e.birth) ? e.current.end() : Math.min(m.lastObservation(), e.birth.ts))));
+        return l;
+    }
+
+    List<OpenGap> openGaps(String edgeKey) {
+        Edge e = edges.get(edgeKey);
+        List<OpenGap> l = new ArrayList<>();
+        if (e == null || e.current == null || e.current.ended) return l;
+        for (PendingGap g : e.current.pending) for (String d : g.devices()) l.add(new OpenGap(e.id, d, g.birth().ts, e.current.bdSeq, g.atSeq(), g.missing(), g.from(), null));
+        if (e.birthless != null) e.current.devices.forEach((d, m) -> {
+            long[] w = e.birthless.written.get(d);
+            long at = m.lastObservation();
+            l.add(new OpenGap(e.id, d, m.birth, e.current.bdSeq, e.birthless.lastSeq(d, m), e.birthless.ahead, w != null ? Math.min(at, w[0]) : at, w != null ? Math.max(at, w[1]) : at));
+        });
+        return l;
+    }
+
+    /** How much the bridge holds, for the run record: none of it has a limit but the losses of one birth. */
+    public Map<String, Long> held() {
+        long connections = 0, births = 0, devices = 0, losses = 0;
+        for (Edge e : edges.values()) {
+            connections += e.connections.size();
+            for (Connection c : e.connections) { births += c.births.size(); devices += c.devices.size(); }
+            if (e.birth != null) losses += e.birth.losses.size();
+            for (Birth b : e.earlier) losses += b.losses.size();
+        }
+        Map<String, Long> m = new LinkedHashMap<>();
+        m.put("edges", (long) edges.size());
+        m.put("connections", connections);
+        m.put("births", births);
+        m.put("devices", devices);
+        m.put("losses", losses);
+        return m;
+    }
+
     /** Everything to write for one frame, in order. */
     public List<Emitted> accept(Frame f) {
         List<Emitted> out = new ArrayList<>();
@@ -710,7 +766,7 @@ public final class BridgeCore {
         out.add(downEvent(edge, device, b.ts, b.connection.bdSeq, atSeq, from));
     }
 
-    private static Emitted.SessionEvent downEvent(String edge, String device, long birth, long bdSeq, long atSeq, long from) {
+    static Emitted.SessionEvent downEvent(String edge, String device, long birth, long bdSeq, long atSeq, long from) {
         Map<String, Object> pl = new LinkedHashMap<>();
         pl.put("from", from);
         pl.put("to", null);

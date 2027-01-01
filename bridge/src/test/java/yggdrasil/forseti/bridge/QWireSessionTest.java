@@ -568,10 +568,10 @@ class QWireSessionTest {
 
     private static final long[] SKEW = {-800, 0, 800};
 
-    private record Sent(Frame frame, String kind, String device, long birth, long seq, boolean first, long at) {}
+    record Sent(Frame frame, String kind, String device, long birth, long seq, boolean first, long at) {}
 
     /** Muninn's messages of several births, two devices, with deaths, returns, requested births, reconnects and a change of stream. */
-    private static List<Sent> history(java.util.Random r) {
+    static List<Sent> history(java.util.Random r) {
         List<Sent> l = new ArrayList<>();
         long now = B1, number = 1, bdSeq = 0, first = 1;
         String stream = S1;
@@ -609,7 +609,7 @@ class QWireSessionTest {
     }
 
     /** Lost and delayed messages, whatever the topic. A birth is never lost nor overtaken by its own messages: that is a missing birth. */
-    private static List<Sent> delivered(List<Sent> sent, java.util.Random r) {
+    static List<Sent> delivered(List<Sent> sent, java.util.Random r) {
         Map<Sent, Long> at = new java.util.IdentityHashMap<>();
         Map<Long, Long> births = new java.util.HashMap<>();
         boolean loss = r.nextBoolean();

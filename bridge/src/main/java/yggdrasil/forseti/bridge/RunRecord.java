@@ -24,8 +24,15 @@ public final class RunRecord {
 
     private long connectionsLost, brokenTimestampOrigins, lateRebirths, otherStreams;
 
+    private Map<String, Object> store;
+    private Map<String, Long> held = Map.of();
+
     void frame() { frames++; }
     void connectionLost() { connectionsLost++; }
+    /** @param m what the session store did ({@code --session-store}) */
+    public void store(Map<String, Object> m) { store = m; }
+    /** @param m how much state the core held at the end */
+    public void held(Map<String, Long> m) { held = m; }
     /** @param n metrics with a broken {@code timestamp_origin} (Q-wire v3, W28) */
     public void brokenTimestampOrigins(long n) { brokenTimestampOrigins = n; }
     /** @param n births that came too late after a Rebirth request to be its answer */
@@ -62,6 +69,8 @@ public final class RunRecord {
         if (brokenTimestampOrigins > 0) m.put("brokenTimestampOrigins", brokenTimestampOrigins);
         if (lateRebirths > 0) m.put("lateRebirths", lateRebirths);
         if (otherStreams > 0) m.put("otherStreams", otherStreams);
+        if (store != null) m.put("sessionStore", store);
+        m.put("held", held);
         m.put("written", written);
         m.put("deadLetters", deadLetters);
         m.put("routing", routed);
