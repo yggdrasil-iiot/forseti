@@ -41,12 +41,14 @@ public final class KafkaSink implements Sink {
         return new KafkaSink(new KafkaProducer<>(config(bootstrap, clientId, bufferBytes)));
     }
 
-    @Override public void send(Records.Out r) {
+    @Override public void send(Records.Out r) { send(r, () -> { }); }
+
+    @Override public void send(Records.Out r, Runnable acknowledged) {
         check();
         ProducerRecord<byte[], byte[]> pr = new ProducerRecord<>(r.topic(), null, null, r.key().getBytes(StandardCharsets.UTF_8), r.value());
         for (Map.Entry<String, String> h : r.headers().entrySet()) pr.headers().add(h.getKey(), h.getValue().getBytes(StandardCharsets.UTF_8));
         try {
-            producer.send(pr, (meta, ex) -> { if (ex != null) failure.compareAndSet(null, ex); });
+            producer.send(pr, (meta, ex) -> { if (ex != null) failure.compareAndSet(null, ex); else acknowledged.run(); });
         } catch (RuntimeException ex) {
             failure.compareAndSet(null, ex);
         }
