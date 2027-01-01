@@ -22,7 +22,7 @@ public final class RunRecord {
     private String outcome = "running";
     private String failure;
 
-    private long connectionsLost, brokenTimestampOrigins, lateRebirths;
+    private long connectionsLost, brokenTimestampOrigins, lateRebirths, otherStreams;
 
     void frame() { frames++; }
     void connectionLost() { connectionsLost++; }
@@ -30,6 +30,8 @@ public final class RunRecord {
     public void brokenTimestampOrigins(long n) { brokenTimestampOrigins = n; }
     /** @param n births that came too late after a Rebirth request to be its answer */
     public void lateRebirths(long n) { lateRebirths = n; }
+    /** @param n DATA with the number of another stream than the latest birth, read as one of that birth */
+    public void otherStreams(long n) { otherStreams = n; }
     void written(Records.Out r) {
         written.merge(r.topic(), 1L, Long::sum);
         String reason = r.headers().get(Records.H_REASON);
@@ -59,6 +61,7 @@ public final class RunRecord {
         if (connectionsLost > 0) m.put("connectionsLost", connectionsLost);   // only a --reconnect run survives one
         if (brokenTimestampOrigins > 0) m.put("brokenTimestampOrigins", brokenTimestampOrigins);
         if (lateRebirths > 0) m.put("lateRebirths", lateRebirths);
+        if (otherStreams > 0) m.put("otherStreams", otherStreams);
         m.put("written", written);
         m.put("deadLetters", deadLetters);
         m.put("routing", routed);

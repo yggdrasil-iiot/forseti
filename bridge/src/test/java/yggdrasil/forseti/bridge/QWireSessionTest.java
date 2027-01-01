@@ -335,9 +335,9 @@ class QWireSessionTest {
     }
 
     @Test
-    void whatTwoBirthsOvertookAndDevicesNotSeenStayOnTheDeadLetter() {
-        List<Frame> nine = f(born(nbirth(E, 0, B2 + 50_000), 9));
-        List<Emitted> out = then(cat(seven(), eight(), nine), born(ddata(E, D, 3, B1 + 3000), 7), born(ddeath(D, 4, B1 + 4000), 7), born(dbirth(E, D, 1, B1 + 1000), 7));
+    void whatThreeBirthsOvertookAndDevicesNotSeenStayOnTheDeadLetter() {
+        List<Frame> ten = f(born(nbirth(E, 0, B2 + 50_000), 9), born(nbirth(E, 0, B2 + 60_000), 10));
+        List<Emitted> out = then(cat(seven(), eight(), ten), born(ddata(E, D, 3, B1 + 3000), 7), born(ddeath(D, 4, B1 + 4000), 7), born(dbirth(E, D, 1, B1 + 1000), 7));
         assertEquals(List.of("earlier-birth", "earlier-birth", "earlier-birth"), reasons(out));
         assertEquals(3, out.size());
         List<Emitted> unknown = then(cat(f(born(nbirth(E, 0, B1), 7)), eight()), born(dbirth(E, D, 1, B1 + 1000), 7), born(ddata(E, D, 2, B1 + 2000), 7), born(ddeath(D, 3, B1 + 3000), 7));
@@ -347,9 +347,9 @@ class QWireSessionTest {
 
     @Test
     void theFirstStreamStaysEarlierUntilASecondBirthOfTheNewOne() {
-        // Codex, S1: A:10, A:11, B:1, then the death of A:10
-        List<Emitted> out = then(f(born(nbirth(E, 0, B1), 10), born(dbirth(E, D, 1, B1 + 1000), 10), born(nbirth(E, 0, B1 + 5000), 11), born(dbirth(E, D, 1, B1 + 6000), 11),
-            born(nbirth(E, 1, B2), S2, 1), born(dbirth(E, D, 1, B2 + 1000), S2, 1)), born(ddeath(D, 2, B1 + 2000), 10), born(ddata(E, D, 2, B2 + 2000), S2, 1));
+        // Codex, S1: A:9, A:10, A:11, B:1, then the death of A:9
+        List<Emitted> out = then(f(born(nbirth(E, 0, B1 - 5000), 9), born(dbirth(E, D, 1, B1 - 4000), 9), born(nbirth(E, 0, B1), 10), born(dbirth(E, D, 1, B1 + 1000), 10), born(nbirth(E, 0, B1 + 5000), 11), born(dbirth(E, D, 1, B1 + 6000), 11),
+            born(nbirth(E, 1, B2), S2, 1), born(dbirth(E, D, 1, B2 + 1000), S2, 1)), born(ddeath(D, 2, B1 - 3000), 9), born(ddata(E, D, 2, B2 + 2000), S2, 1));
         assertEquals(List.of("earlier-birth"), reasons(out));
         assertEquals(List.of(2L), seqs(out));
     }
@@ -362,8 +362,8 @@ class QWireSessionTest {
         List<Emitted> out = then(before, born(ddeath(D, 3, B1 + 3000), 7), born(ddata(E, D, 3, B2 + 3000), 8), ndeath(E, 0, B2 + 9000));
         assertEquals(List.of(down(D, B1, 3, B1 + 3000), down(D, B2, 3, B2 + 3000), down(D2, B2, 2, B2 + 3000)), downs(out));
         assertEquals(List.of(), gaps(out));
-        // messages before the death are missing: the time up to it is a gap
-        assertEquals(List.of(List.of(D, B1, 5L, B1 + 1000, B1 + 5000, 2L)), gaps(then(before, born(ddeath(D, 5, B1 + 5000), 7))));
+        // messages before the death are missing: the time up to it is a gap, for the other device of that birth too
+        assertEquals(List.of(List.of(D, B1, 5L, B1 + 1000, B1 + 5000, 2L), List.of(D2, B1, 5L, B1 + 1000, B1 + 5000, 2L)), gaps(then(before, born(ddeath(D, 5, B1 + 5000), 7))));
         assertEquals(List.of("repeat-death"), reasons(then(before, born(ddeath(D, 3, B1 + 3000), 7), born(ddeath(D, 3, B1 + 3000), 7))));
     }
 
@@ -431,7 +431,7 @@ class QWireSessionTest {
     void aDeathInAMissedBirthWritesTheOpenGapsOfItsDevice() {
         // Codex and Fable, S11: an NDEATH ends the connection next, and a gap that is not written by then is gone.
         List<Emitted> out = then(openGapThenAMissedBirth(), born(ddeath(D, 5, B1 + 5000), 7));
-        assertEquals(List.of(List.of(D, B1, 4L, B1 + 1000, B1 + 5000, 1L)), gaps(out), "of D only: D2 has not ended");
+        assertEquals(List.of(List.of(D, B1, 4L, B1 + 1000, B1 + 5000, 1L), List.of(D, B1, 5L, B1 + 1000, B1 + 5000, 0L)), gaps(out), "of D only: D2 has not ended");
         assertEquals(List.of(down(D, B1, 5, B1 + 5000)), downs(out));
         List<Emitted> dead = then(cat(openGapThenAMissedBirth(), f(born(ddeath(D, 5, B1 + 5000), 7))), ndeath(E, 0, B2 + 9000));
         assertEquals(List.of(D2), kind(dead, "session-ambiguous").stream().map(Emitted.SessionEvent::device).toList());
@@ -445,7 +445,7 @@ class QWireSessionTest {
             marked(ddata(E, D2, 5, B1 + 4000), 0, 1), ddata(E, D2, 0, B2 + 1));
         for (List<Frame> before : List.of(numbered, plain)) {
             List<Emitted> out = then(before, ndeath(E, 0, B2 + 9000));
-            List<Emitted.SessionEvent> open = kind(out, "seq-gap"), unknown = kind(out, "session-ambiguous");
+            List<Emitted.SessionEvent> open = kind(out, "seq-gap").stream().filter(g -> !g.payload().get("missing").equals(0L)).toList(), unknown = kind(out, "session-ambiguous");
             assertEquals(List.of(D, D2), open.stream().map(Emitted.SessionEvent::device).toList());
             assertFalse(unknown.isEmpty());
             for (Emitted.SessionEvent g : open) assertEquals(unknown.get(0).payload().get("detectedEventTime"), g.payload().get("to"));
@@ -459,13 +459,14 @@ class QWireSessionTest {
         List<Frame> before = f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), dbirth(E, D2, 2, B1 + 1000), ddata(E, D, 3, B1 + 9000), ddata(E, D2, 4, B1 + 1000),
             marked(ddata(E, D2, 6, B1 + 4000), 0, 1), ddata(E, D2, 0, B2 + 1));
         List<Emitted> out = then(before, ndeath(E, 0, B2 + 9000));
-        assertEquals(List.of(List.of(D, B1, 6L, B1 + 1000, B1 + 9000, 1L), List.of(D2, B1, 6L, B1 + 1000, B1 + 9000, 1L)), gaps(out));
+        assertEquals(List.of(List.of(D, B1, 6L, B1 + 1000, B1 + 9000, 1L), List.of(D2, B1, 6L, B1 + 1000, B1 + 9000, 1L),
+            List.of(D, B1, 3L, B1 + 9000, B1 + 9000, 0L), List.of(D2, B1, 6L, B1 + 1000, B1 + 9000, 0L)), gaps(out), "the last two from the signal on");
     }
 
     @Test
     void theNextBirthDoesNotWriteThatGapAgain() {
         List<Emitted> out = then(cat(openGapThenAMissedBirth(), f(born(ddeath(D, 5, B1 + 5000), 7))), born(nbirth(E, 0, B2), 8));
-        assertEquals(List.of(List.of(D2, B1, 4L, B1 + 1000, B2, 1L)), gaps(out));
+        assertEquals(List.of(List.of(D2, B1, 4L, B1 + 1000, B2, 1L), List.of(D2, B1, 4L, B1 + 1000, B1 + 1000, 0L)), gaps(out));
     }
 
     @Test
@@ -548,7 +549,7 @@ class QWireSessionTest {
     }
 
     @Test
-    void anEndedNumberIsNeverKeptForMoreThanOneBirth() throws Exception {
+    void anEndedNumberIsNeverKeptForMoreThanTwoBirths() throws Exception {
         BridgeCore core = new BridgeCore(Map.of());
         long now = B1;
         for (int i = 1; i < 300; i++) feed(core, f(born(nbirth(E, 0, now), i), born(dbirth(E, D, 1, now += 100), i), born(ddeath(D, 2, now += 100), i), born(ddeath(D, 9, now += 100), i + 1)));
@@ -559,7 +560,7 @@ class QWireSessionTest {
             java.lang.reflect.Field x = edge.getClass().getDeclaredField(name);
             x.setAccessible(true);
             Object v = x.get(edge);
-            assertTrue((v instanceof Map<?, ?> m ? m.size() : ((java.util.Collection<?>) v).size()) <= 1, name);
+            assertTrue((v instanceof Map<?, ?> m ? m.size() : ((java.util.Collection<?>) v).size()) <= (name.equals("earlier") ? 2 : 1), name);
         }
     }
 
@@ -806,7 +807,7 @@ class QWireSessionTest {
 
     @Test
     void whatADeathBeforeItsNodeBirthOvertookIsAGap() {
-        List<Emitted.SessionEvent> gaps = kind(then(cat(seven(), f(born(ddeath(D, 3, B2 + 3000), 8))), born(nbirth(E, 0, B2), 8)), "seq-gap");
+        List<Emitted.SessionEvent> gaps = kind(then(cat(seven(), f(born(ddeath(D, 3, B2 + 3000), 8))), born(nbirth(E, 0, B2), 8)), "seq-gap").stream().filter(g -> g.birthPublishTs() == B2).toList();
         assertEquals(List.of(D), gaps.stream().map(Emitted.SessionEvent::device).toList());
         assertEquals(B2, gaps.get(0).birthPublishTs());
         assertEquals(B2 + 3000, gaps.get(0).payload().get("to"));
@@ -932,7 +933,7 @@ class QWireSessionTest {
     void ambiguousAndStaleDeathsNameTheBirthOfEachDevice() {
         // a DBIRTH repeated without its NBIRTH leaves the boundary unknown
         List<Emitted> lost = then(onlyD2Back(), dbirth(E, D2, 1, B2 + 5000), ndeath(E, 0, B2 + 9000));
-        assertEquals(List.of(ev("session-ambiguous", D, B1, 0, 3L), ev("session-ambiguous", D2, B2, 0, 1L)), events(lost));
+        assertEquals(List.of(ev("seq-gap", D, B1, 0, 3L), ev("seq-gap", D2, B2, 0, 1L), ev("session-ambiguous", D, B1, 0, 3L), ev("session-ambiguous", D2, B2, 0, 1L)), events(lost));
         List<Emitted> stale = then(cat(onlyD2Back(), f(born(nbirth(E, 1, B2 + 60_000), 9))), ndeath(E, 0, B2 + 9000));
         assertEquals(List.of(ev("stale-death", D2, B2, 0, 1L)), events(stale), "D has its end already");
     }
@@ -1098,6 +1099,195 @@ class QWireSessionTest {
 
     // --- an end that closes, and a connection that ends while a birth is missing ---
 
+    // --- messages that a later birth or a missing one overtook ---
+
+    /** Birth 7 is open and a missing NBIRTH is signalled by a message without a number. */
+    static List<Frame> signalled() { return cat(seven(), f(ddata(E, D, 0, B2 + 1000))); }
+
+    @Test
+    void aMessageOfTheOpenBirthIsStillARecordAfterTheSignal() {
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, signalled());
+        List<Emitted> out = feed(core, f(born(ddata(E, D, 5, B1 + 5000), 7), born(ddata(E, D, 4, B1 + 4000), 7), ddata(E, D, 1, B2 + 1500), born(ddata(E, "site:line2:station9", 6, B1 + 6000), 7)));
+        assertEquals(List.of(5L, 4L), seqs(out));
+        assertEquals(List.of("missing-birth", "earlier-birth"), reasons(out), "the signal stays");
+        assertEquals(List.of(), events(out), "what is missing is written at the end");
+        for (long bdSeq : new long[]{0, 1}) {
+            List<Emitted> next = then(cat(signalled(), f(born(ddata(E, D, 5, B1 + 5000), 7), born(ddata(E, D, 4, B1 + 4000), 7))), nbirth(E, bdSeq, B2));
+            assertEquals(List.of(List.of(D, B1, 5L, B1 + 1000, B1 + 5000, 2L), List.of(D2, B1, 2L, B1 + 1000, B1 + 1000, 2L)), gaps(next));
+            assertTrue(kind(next, "seq-gap").stream().allMatch(g -> g.bdSeq() == 0), "of the old connection");
+        }
+        List<Emitted> later = then(cat(signalled(), f(born(ddata(E, D, 5, B1 + 5000), 7))), born(nbirth(E, 0, B2), 8));
+        assertEquals(2, downs(later).size());
+        assertTrue(gaps(later).contains(List.of(D, B1, 5L, B1 + 1000, B1 + 5000, 2L)), "the next birth may close the end before the gap's");
+        // a record without a source time moves only the seq
+        assertEquals(List.of(6L, 2L), kind(then(cat(signalled(), f(born(ddata(E, D, 5, B1 + 5000), 7), born(timeless(D, 6, B1 + 6000), 7))), nbirth(E, 1, B2)), "seq-gap").stream().map(Emitted.SessionEvent::atSeq).toList());
+        assertEquals(List.of(List.of(D, B1, 5L, B1 + 1000, B1 + 5000, 2L)), gaps(then(cat(signalled(), f(born(ddata(E, D, 5, B1 + 5000), 7))), ndeath(E, 0, B2 + 9000))).stream()
+            .filter(x -> ((List<?>) x).get(0).equals(D) && ((List<?>) x).get(2).equals(5L)).toList());
+    }
+
+    @Test
+    void aDeviceDeathOfTheOpenBirthEndsItAfterTheSignal() {
+        List<Emitted> out = then(signalled(), born(ddata(E, D, 4, B1 + 4000), 7), born(ddeath(D, 6, B1 + 6000), 7), born(ddeath(D, 6, B1 + 6000), 7), ndeath(E, 0, B2 + 9000));
+        assertEquals(List.of(down(D, B1, 6, B1 + 6000)), downs(out));
+        assertTrue(gaps(out).contains(List.of(D, B1, 6L, B1 + 1000, B1 + 6000, 3L)), gaps(out).toString());
+        assertEquals(List.of("repeat-death"), reasons(out));
+    }
+
+    @Test
+    void theNumberOfABirthWhoseConnectionEndedIsNotReadAfterTheBridgeLostTheBroker() {
+        for (List<Frame> before : List.of(seven(), signalled())) {
+            BridgeCore core = new BridgeCore(Map.of());
+            feed(core, before);
+            core.connectionLost();
+            List<Emitted> out = feed(core, f(born(ddata(E, D, 5, B1 + 5000), 7), born(ddeath(D, 6, B1 + 6000), 7)));
+            assertEquals(2, reasons(out).size());
+            assertEquals(2, out.size());
+        }
+    }
+
+    @Test
+    void aDeviceWhoseEndWasWrittenBeforeStillGetsTheGapAfterTheSignal() {
+        // the NDEATH of no connection wrote the session-ambiguous of D; the ends below have its identity and are not written again
+        List<Frame> before = cat(seven(), f(ndeath(E, 9, B1 + 1500), ddata(E, D2, 0, B2 + 1000), born(ddata(E, D, 5, B1 + 5000), 7)));
+        for (Frame end : f(nbirth(E, 1, B2), ndeath(E, 9, B1 + 9000))) {
+            List<Emitted> out = then(before, end);
+            assertEquals(List.of(), kind(out, "session-ambiguous").stream().filter(x -> x.device().equals(D)).toList());
+            assertTrue(gaps(out).contains(List.of(D, B1, 5L, B1 + 1000, B1 + 5000, 2L)), gaps(out).toString());
+        }
+    }
+
+    @Test
+    void theSeqOfTheGapAfterTheSignalIsTheLastOneOfTheDevice() {
+        List<Frame> before = f(born(nbirth(E, 0, B1), 7), born(dbirth(E, D, 1, B1 + 1000), 7), born(ddata(E, D, 5, B1 + 5000), 7), ddata(E, D, 0, B2 + 1000));
+        assertEquals(List.of(5L), kind(then(cat(before, f(born(ddata(E, D, 4, B1 + 4000), 7))), nbirth(E, 1, B2)), "seq-gap").stream().map(Emitted.SessionEvent::atSeq).toList());
+        List<Frame> far = f(born(nbirth(E, 0, B1), 7), born(dbirth(E, D, 1, B1 + 1000), 7), ddata(E, D, 0, B2 + 1000), born(ddata(E, D, 100, B1 + 5000), 7), born(ddata(E, D, 150, B1 + 6000), 7));
+        assertEquals(List.of(150L), kind(then(far, nbirth(E, 1, B2)), "seq-gap").stream().map(Emitted.SessionEvent::atSeq).toList());
+        assertEquals(List.of(6L), kind(then(cat(before, f(born(ddata(E, D, 6, B1 + 6000), 7), born(ddata(E, D, 4, B1 + 4000), 7))), nbirth(E, 1, B2)), "seq-gap").stream().map(Emitted.SessionEvent::atSeq).toList());
+    }
+
+    @Test
+    void theGapAfterTheSignalEndsAtTheEndOfItsOwnDevice() {
+        // D2 was seen later than D; the next birth of the same connection ends each at its own last observation
+        List<Frame> before = f(born(nbirth(E, 0, B1), 7), born(dbirth(E, D, 1, B1 + 1000), 7), born(dbirth(E, D2, 2, B1 + 9000), 7), ddata(E, D, 0, B2 - 1000));
+        assertEquals(List.of(List.of(D, B1, 1L, B1 + 1000, B1 + 1000, 0L), List.of(D2, B1, 2L, B1 + 9000, B1 + 9000, 0L)), gaps(then(before, born(nbirth(E, 0, B2), 8))));
+    }
+
+    @Test
+    void aLateDeathOfADeviceThatIsNotBackWritesItsGapAfterTheSignalToo() {
+        List<Frame> before = cat(onlyD2Back(), f(ddata(E, D2, 0, B2 + 2000)));
+        for (long[] x : new long[][]{{4, 0}, {6, 2}, {2, 0}}) {   // the last one comes after later messages of its birth
+            List<Emitted> out = then(before, born(ddeath(D, x[0], B1 + 7000), 7));
+            assertEquals(List.of(down(D, B1, x[0], B1 + 7000)), downs(out));
+            assertEquals(List.of(List.of(D, B1, x[0], B1 + 3000, B1 + 7000, x[1])), gaps(out).stream().filter(g -> ((List<?>) g).get(0).equals(D)).toList());
+        }
+        // its own records since the signal are in the gap, and so is what its birth shows as missing before the death
+        List<Frame> late = cat(before, f(born(device("DDATA", E, D, 4, B1 + 4000, scan(B1 + 1500)), 7)));
+        assertEquals(List.of(List.of(D, B1, 6L, B1 + 1500, B1 + 7000, 1L)), gaps(then(late, born(ddeath(D, 6, B1 + 7000), 7))).stream().filter(g -> ((List<?>) g).get(0).equals(D)).toList());
+        assertEquals(List.of(List.of(D, B1, 4L, B1 + 1500, B1 + 3000, 0L)), gaps(then(late, nbirth(E, 1, B2 + 5000))).stream().filter(g -> ((List<?>) g).get(0).equals(D)).toList());
+        List<Frame> other = cat(before, f(born(device("DDATA", E, D2, 4, B1 + 4000, scan(B1 + 1500)), 7)));   // of D2, which is back
+        assertEquals(List.of(List.of(D, B1, 6L, B1 + 1500, B1 + 7000, 1L)), gaps(then(other, born(ddeath(D, 6, B1 + 7000), 7))).stream().filter(g -> ((List<?>) g).get(0).equals(D)).toList());
+        assertEquals(List.of(List.of(D2, B2, 1L, B2 + 1000, B2 + 1000, 0L)), gaps(then(other, nbirth(E, 1, B2 + 5000))).stream().filter(g -> ((List<?>) g).get(0).equals(D2)).toList());
+        // a device that is back is not of that birth any more
+        assertEquals(List.of(), gaps(then(cat(onlyD2Back(), f(born(dbirth(E, D, 2, B2 + 1500), 8), ddata(E, D2, 0, B2 + 2000))), born(ddeath(D, 4, B1 + 7000), 7))));
+    }
+
+    @Test
+    void aRefusedMessageOfTheOpenBirthShowsWhatIsMissingToo() {
+        String other = "site:line2:station9";
+        for (Frame x : f(born(ddeath(other, 6, B1 + 6000), 7), born(dbirth(E, other, 6, B1 + 6000), 7), born(ddata(E, other, 6, B1 + 6000), 7)))
+            assertEquals(List.of(3L, 3L), gaps(then(cat(signalled(), f(x)), nbirth(E, 1, B2))).stream().map(g -> ((List<?>) g).get(5)).toList());
+    }
+
+    @Test
+    void theNextDeathNamesADeviceThatWasRefusedAfterTheSignal() {
+        String other = "site:line2:station9";
+        List<Emitted> out = then(cat(signalled(), f(born(ddata(E, other, 6, B1 + 6000), 7))), ndeath(E, 0, B2 + 9000));
+        assertEquals(List.of(6L), kind(out, "session-ambiguous").stream().filter(x -> x.device().equals(other)).map(Emitted.SessionEvent::atSeq).toList());
+    }
+
+    @Test
+    void aBirthOvertakenBeforeTheBridgeLostTheBrokerKeepsItsLateRecords() {
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, cat(seven(), f(born(ddata(E, D2, 2, B2 + 9000), 8))));
+        core.connectionLost();
+        List<Emitted> out = feed(core, f(born(ddata(E, D, 5, B1 + 5000), 7)));
+        assertEquals(List.of(5L), seqs(out));
+        assertEquals(List.of(), events(out));
+    }
+
+    @Test
+    void theOwnTimeOfADeviceIsInTheGapBeforeAMovedEventAfterTheBrokerWasLost() {
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, f(nbirth(E, 0, B1), device("DBIRTH", E, D, 1, B1 + 100, scan(B1 - 800)), device("DBIRTH", E, D2, 2, B1 + 100, scan(B1 - 700))));
+        core.connectionLost();
+        List<Emitted> out = feed(core, f(ddata(E, D, 3, B1 + 200), ndeath(E, 0, B1 + 300)));
+        assertEquals(List.of(List.of(D, B1, 1L, B1 - 800, B1 + 1, 0L)), gaps(out));
+    }
+
+    @Test
+    void aMessageOfTheOpenBirthAfterTheSignalMovesTheLimitOfItsEnd() {
+        List<Frame> fast = f(born(nbirth(E, 0, B1), 7), born(device("DBIRTH", E, D, 1, B1 + 100, scan(B1 + 600_000)), 7), ddata(E, D, 0, B2 + 1000));
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, fast);
+        core.accept(born(ahead(D, 2, B1 + 300, 600_000), 7));
+        assertEquals(List.of(down(D, B1, 1, B1 + 300)), downs(core.connectionLost()));
+        // the death of another device counts too
+        BridgeCore death = new BridgeCore(Map.of());
+        feed(death, cat(fast.subList(0, 2), f(born(device("DBIRTH", E, D2, 2, B1 + 150, scan(null)), 7), ddata(E, D, 0, B2 + 1000), born(ddeath(D2, 3, B1 + 400), 7))));
+        assertEquals(List.of(down(D, B1, 1, B1 + 400)), downs(death.connectionLost()));
+    }
+
+    @Test
+    void theTimeOfADeviceBeforeTheEndOfItsConnectionIsAGapWhenTheBrokerIsLostAfterTheSignal() {
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), dbirth(E, D2, 2, B1 + 9000), ddata(E, D, 0, B2 + 1000)));
+        List<Emitted> out = core.connectionLost();
+        assertEquals(List.of(down(D, B1, 1, B1 + 9000), down(D2, B1, 2, B1 + 9000)), downs(out));
+        assertEquals(List.of(List.of(D, B1, 1L, B1 + 1000, B1 + 9000, 0L), List.of(D2, B1, 2L, B1 + 9000, B1 + 9000, 0L)), gaps(out));
+    }
+
+    @Test
+    void aLateRecordOfAnEarlierBirthShowsWhatIsMissingBeforeIt() {
+        List<Frame> before = cat(seven(), f(ncmdRebirth(E, B2)), eight());
+        List<Emitted> out = then(before, born(ddata(E, D, 5, B1 + 5000), 7), born(ddata(E, D, 4, B1 + 4000), 7), born(ddata(E, D, 6, B1 + 6000), 7), born(ddata(E, D2, 9, B1 + 9000), 7));
+        assertEquals(List.of(List.of(D, B1, 5L, B1 + 1000, B1 + 5000, 2L), List.of(D2, B1, 5L, B1 + 1000, B1 + 5000, 2L),
+            List.of(D, B1, 9L, B1 + 6000, B1 + 9000, 2L), List.of(D2, B1, 9L, B1 + 6000, B1 + 9000, 2L)), gaps(out));
+        assertEquals(List.of(5L, 4L, 6L, 9L), seqs(out));
+        // a second death and a message of a device not known show it as well
+        assertEquals(List.of(List.of(D2, B1, 6L, B1 + 3000, B1 + 6000, 2L)), gaps(then(before, born(ddeath(D, 3, B1 + 3000), 7), born(ddeath(D, 6, B1 + 6000), 7))));
+        for (Frame x : f(born(ddata(E, "site:line2:station9", 6, B1 + 6000), 7), born(ddeath("site:line2:station9", 6, B1 + 6000), 7)))
+            assertEquals(List.of(List.of(D, B1, 6L, B1 + 1000, B1 + 6000, 3L), List.of(D2, B1, 6L, B1 + 1000, B1 + 6000, 3L)), gaps(then(before, x)));
+        // one without a time leaves the gap to the next that has one
+        List<Emitted> waits = then(before, born(timeless(D, 5, B1 + 5000), 7), born(ddata(E, D, 6, B1 + 6000), 7));
+        assertTrue(gaps(waits).contains(List.of(D, B1, 6L, B1 + 1000, B1 + 6000, 3L)) && gaps(waits).size() == 2, gaps(waits).toString());
+        // a device that a DDEATH ended has nothing more to lose
+        List<Emitted> dead = then(cat(seven(), f(born(ddeath(D, 3, B1 + 3000), 7), ncmdRebirth(E, B2)), eight()), born(ddata(E, D2, 6, B1 + 6000), 7));
+        assertEquals(List.of(List.of(D2, B1, 6L, B1 + 1000, B1 + 6000, 2L)), gaps(dead));
+    }
+
+    @Test
+    void aRecordThatTwoBirthsOvertookGoesToItsOwn() {
+        List<Frame> before = cat(seven(), f(ncmdRebirth(E, B2)), eight(), f(ncmdRebirth(E, B2 + 50_000), born(nbirth(E, 0, B2 + 50_001), 9), born(dbirth(E, D, 1, B2 + 51_000), 9)));
+        List<Emitted> out = then(before, born(ddata(E, D, 3, B1 + 3000), 7), born(ddeath(D, 4, B1 + 4000), 7), born(ddeath(D2, 5, B1 + 5000), 7));
+        assertEquals(List.of(3L), seqs(out));
+        assertEquals(List.of(down(D, B1, 4, B1 + 4000), down(D2, B1, 5, B1 + 5000)), downs(out));
+        assertEquals(List.of(), reasons(out));
+        List<Emitted> end = then(cat(before, f(born(ddeath(D, 4, B1 + 4000), 7), born(ddeath(D2, 5, B1 + 5000), 7))), ndeath(E, 0, B2 + 90_000));
+        assertEquals(List.of(down(D, B2 + 50_001, 1, B2 + 51_000), down(D2, B2, 2, B2 + 1000)).size(), downs(end).size(), "both are up in a later birth");
+    }
+
+    @Test
+    void dataOfAnotherStreamIsCounted() {
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, cat(seven(), f(born(ddata(E, D, 3, B1 + 3000), 7), ddata(E, D, 4, B1 + 4000))));
+        assertEquals(0, core.otherStreams());
+        assertEquals(List.of(5L), seqs(feed(core, f(born(ddata(E, D, 5, B1 + 5000), S2, 1)))));
+        assertEquals(1, core.otherStreams());
+        feed(core, f(born(ddeath(D, 9, B1 + 9000), 7), born(ddata(E, D, 8, B1 + 8000), S2, 1)));
+        assertEquals(2, core.otherStreams(), "a late one of a dead device too");
+    }
+
     /** Data whose source clock runs {@code ahead} ms before Muninn's. */
     private static Frame ahead(String device, long seq, long ts, long ahead) { return device("DDATA", E, device, seq, ts, scan(ts + ahead)); }
     private static List<Object> detectedTimes(List<Emitted> out) {
@@ -1139,7 +1329,8 @@ class QWireSessionTest {
             feed(core, before);
             List<Emitted> out = core.accept(nbirth(E, bdSeq, B2));
             assertEquals(List.of(List.of(D, B1, B1 + 2000), List.of(D2, B1, B1 + 2000)), detectedTimes(out));
-            assertEquals(List.of(List.of(D, B1, 5L, B1 + 2000, B2, 2L), List.of(D2, B1, 5L, B1 + 2000, B2, 2L)), gaps(out), "the gap that waited is written once");
+            assertEquals(List.of(List.of(D, B1, 5L, B1 + 2000, B2, 2L), List.of(D2, B1, 5L, B1 + 2000, B2, 2L), List.of(D, B1, 5L, B1 + 1000, B1 + 2000, 0L), List.of(D2, B1, 2L, B1 + 2000, B1 + 2000, 0L)), gaps(out),
+                "the gap that waited is written once, and the time of each device from its own last observation to the event");
             assertEquals(java.util.Set.of("detectedEventTime", "rawPublishTs", "bdSeq", "payloadDigest"), kind(out, "session-ambiguous").get(0).payload().keySet());
             assertEquals(List.of(), reasons(out));
             List<Emitted> later = new ArrayList<>(core.accept(dbirth(E, D, 1, B2 + 1000)));
@@ -1185,7 +1376,11 @@ class QWireSessionTest {
         List<Emitted> stranger = then(cat(before, f(ahead(D2, 1, B2 + 3100, -10_000))), ndeath(E, 0, B1 - 10));
         assertEquals(List.of(B1 + 1, B1 - 9900), kind(stranger, "session-ambiguous").stream().map(x -> x.payload().get("detectedEventTime")).toList());
         List<Emitted> usual = then(f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), ddata(E, D, 0, B2 + 3000)), ndeath(E, 0, B1 - 10));
-        assertEquals(List.of(), gaps(usual));
+        assertEquals(List.of(List.of(D, B1, 1L, B1 + 1000, B1 + 1000, 0L)), gaps(usual));
+        // an observation of the connection before is the start of what the moved event leaves out
+        List<Emitted> blind = then(f(nbirth(E, 0, B1), device("DBIRTH", E, D, 1, B1 + 100, scan(B1 - 9000)), ndeath(E, 0, B1 + 200), nbirth(E, 1, B2), device("DBIRTH", E, D, 1, B2 + 100, scan(null)),
+            timeless(D, 0, B2 + 200)), ndeath(E, 1, B2 - 10));
+        assertEquals(List.of(List.of(D, B2, 1L, B1 - 9000, B2 + 1, 0L)), gaps(blind));
         assertEquals(B1 + 1000, kind(usual, "session-ambiguous").get(0).payload().get("detectedEventTime"));
     }
 
