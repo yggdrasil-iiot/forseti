@@ -114,6 +114,7 @@ public final class BridgeMain {
         } finally {
             run.pins(a.containsKey("routing"), core.unpinnedSeen());
             run.brokenTimestampOrigins(core.brokenTimestampOrigins());
+            run.lateRebirths(core.lateRebirths());
             if (runRecord != null) run.write(runRecord, inputs, stages);
             done.countDown();
         }

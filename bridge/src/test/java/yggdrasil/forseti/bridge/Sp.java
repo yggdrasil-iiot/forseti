@@ -58,11 +58,12 @@ final class Sp {
         } catch (Exception e) { throw new IllegalStateException(e); }
     }
 
-    static Frame ncmdRebirth(String edge) {
+    /** The request, received at {@code at}: it explains a birth only for a while. */
+    static Frame ncmdRebirth(String edge, long at) {
         try {
             SparkplugBPayload p = new SparkplugBPayloadBuilder().setTimestamp(new Date(1))
                 .addMetric(new MetricBuilder(SparkplugPayloads.REBIRTH, MetricDataType.Boolean, true).timestamp(new Date(1)).createMetric()).createPayload();
-            return new Frame(topic("NCMD", edge), encode(p), 1);
+            return new Frame(topic("NCMD", edge), encode(p), at);
         } catch (Exception e) { throw new IllegalStateException(e); }
     }
 

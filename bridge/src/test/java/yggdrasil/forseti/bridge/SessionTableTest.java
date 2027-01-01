@@ -49,7 +49,7 @@ class SessionTableTest {
                 List.of(up(D, B1, 0, 1), ev("session-down", D, B1, 0, 3L)), 2),
             row("Will NDEATH before the birth closes the session (ii)", cat(session(0, B1, 3), f(ndeath(E, 0, B1 - 20))),
                 List.of(up(D, B1, 0, 1), ev("session-down", D, B1, 0, 3L)), 2),
-            row("rebirth after an observed NCMD Rebirth", cat(session(0, B1, 2), f(ncmdRebirth(E), nbirth(E, 0, B2), dbirth(E, D, 1, B2 + 1000), ddata(E, D, 2, B2 + 2000))),
+            row("rebirth after an observed NCMD Rebirth", cat(session(0, B1, 2), f(ncmdRebirth(E, B2), nbirth(E, 0, B2), dbirth(E, D, 1, B2 + 1000), ddata(E, D, 2, B2 + 2000))),
                 List.of(up(D, B1, 0, 1), up(D, B2, 0, 1)), 2),
             row("a second NBIRTH with the same bdSeq and no rebirth ends the earlier connection ambiguous", cat(session(0, B1, 2), f(nbirth(E, 0, B2), dbirth(E, D, 1, B2 + 1000))),
                 List.of(up(D, B1, 0, 1), ev("session-ambiguous", D, B1, 0, 2L), up(D, B2, 0, 1)), 1),

@@ -183,7 +183,7 @@ class QWireJoiningTest {
         feed(plain, nbirth(E, 0, B1, DEFINITION), dbirth(E, D, 1, B1));
         assertEquals(List.of("unregistered-joining-device"), reasons(feed(plain, data(2, message("result-complete")))));
         // a rebirth without the kind makes it a device with samples again
-        List<Emitted> out = feed(core, ncmdRebirth(E), nbirth(E, 0, B1 + 10_000, DEFINITION), dbirth(E, D, 1, B1 + 10_000), ddata(E, D, 2, B1 + 11_000));
+        List<Emitted> out = feed(core, ncmdRebirth(E, B1 + 10_000), nbirth(E, 0, B1 + 10_000, DEFINITION), dbirth(E, D, 1, B1 + 10_000), ddata(E, D, 2, B1 + 11_000));
         assertEquals(1, of(Emitted.ProcessMessage.class, out).size());
     }
 
