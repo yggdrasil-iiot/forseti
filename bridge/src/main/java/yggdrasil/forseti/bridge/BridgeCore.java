@@ -130,17 +130,22 @@ public final class BridgeCore {
         final List<Long> births = new ArrayList<>();
         boolean strictAfter;      // opened by a second NBIRTH with the same bdSeq: a death closes it only by (i) with a later timestamp
         boolean ended;
-        boolean unseen;           // ended because the bridge itself lost the broker; its death, if one comes, is already covered
+        boolean unseen;           // ended without its own death, which, if it still comes, is already covered
         final Map<String, Member> devices = new LinkedHashMap<>();       // every device of the connection that nothing has ended
         final List<PendingGap> pending = new ArrayList<>();
         Long lastEventTime;       // event time of the last received telemetry message (DBIRTH or DDATA) of the connection that had one
+        long lastPublish = Long.MIN_VALUE;   // the largest payload time of its messages: no later birth of the edge is before it while its clock runs forward
         Connection(long bdSeq) { this.bdSeq = bdSeq; }
+        void published(Long ts) { if (ts != null) lastPublish = Math.max(lastPublish, ts); }
         long latestBirth() { return births.get(births.size() - 1); }
         long firstBirth() { return births.get(0); }
         long maxBirth() { long m = Long.MIN_VALUE; for (long b : births) m = Math.max(m, b); return m; }
-        void end() { ended = true; pending.clear(); }
+        void close() { ended = true; pending.clear(); }
         /** The last observation of the connection, or its birth when it had none. */
         long lastObservation() { return lastEventTime != null ? lastEventTime : latestBirth(); }
+        /** Where its end starts: the last observation, but not after its last message. An observation is a source time; an end that starts
+         *  after the next birth, by a source clock that runs ahead, would stay open past that birth. */
+        long end() { return Math.min(lastObservation(), lastPublish); }
     }
 
     /** One observed NBIRTH and what the bridge knows of it. */
@@ -183,6 +188,7 @@ public final class BridgeCore {
         Connection current;       // the connection of the latest observed birth
         Birthless birthless;      // non-null while a missing NBIRTH is signalled or no birth covers the data, until an NBIRTH or death
         Birth birth;              // the latest observed birth
+        final Map<String, Birth> lastUp = new HashMap<>();      // the birth each device last came up under, whether or not it has ended since
         final Deque<Birth> earlier = new ArrayDeque<>();        // the births before it, the latest first, at most EARLIER_BIRTHS
         final Set<String> waiting = new HashSet<>();            // devices a DDEATH ended and that have not come back since
         BirthNumber awaited;     // the largest number seen of a birth whose NBIRTH has not arrived
@@ -268,11 +274,12 @@ public final class BridgeCore {
         List<Emitted> out = new ArrayList<>();
         for (Edge e : new java.util.TreeMap<>(edges).values()) {
             e.request = null;
-            if (!e.covered()) continue;
+            if (e.current == null || e.current.ended) continue;
+            closeGaps(e, null, e.current.end(), out);   // the next birth may close the end written here at once
             down(e, out);
-            e.current.end();
+            e.current.close();
             e.current.unseen = true;
-            e.birthless = new Birthless(BIRTHLESS);
+            birthlessRun(e, BIRTHLESS);
         }
         return out;
     }
@@ -315,16 +322,18 @@ public final class BridgeCore {
             cur.births.add(ts);    // a rebirth: same connection, a new session
         } else {
             boolean strict = false;
-            if (same && e.birthless == null) {
-                // A second NBIRTH with the same bdSeq, with neither an assigned death nor an observed rebirth between: the earlier
-                // connection ends here as session-ambiguous, coverage unknown from its last normal observation (spec Decision 10).
+            if (same || (open && e.birthless != null)) {
+                // A second NBIRTH with the same bdSeq, with neither an assigned death nor an observed rebirth between, or any NBIRTH after
+                // a missing one was signalled: the earlier connection ends here as session-ambiguous, coverage unknown from its last
+                // normal observation (spec Decision 10).
                 boolean named = out.stream().anyMatch(x -> x instanceof Emitted.SessionEvent s && s.kind().equals(SESSION_DOWN));
                 List<Emitted> events = new ArrayList<>();
-                boolean repeated = bornDeaths(e, cur, t, SESSION_AMBIGUOUS, deathPayload(detected(e), ts, bdSeq, f.payload()), null, events);
+                boolean repeated = bornDeaths(e, cur, t, SESSION_AMBIGUOUS, deathPayload(Math.min(detected(e), ts), ts, bdSeq, f.payload()), null, events);
                 out.addAll(events);
-                if (events.isEmpty() && (repeated || !named)) out.add(dead(f, repeated ? REPEAT_DEATH : NO_DEVICE, t.edge(), null));
-                cur.end();
-                strict = true;
+                if (repeated || (events.isEmpty() && !named && e.birthless == null)) out.add(dead(f, repeated ? REPEAT_DEATH : NO_DEVICE, t.edge(), null));
+                cur.close();
+                cur.unseen = e.birthless != null;
+                strict = same;
             }
             Connection c = new Connection(bdSeq);
             c.births.add(ts);
@@ -336,6 +345,7 @@ public final class BridgeCore {
             e.earlier.addFirst(e.birth);
             if (e.earlier.size() > EARLIER_BIRTHS) e.earlier.removeLast();
         }
+        e.current.published(ts);
         e.birth = new Birth(e.current, e.births++, ts, sha256(bytes), rebirth, n);
         e.birthless = null;
         e.request = null;
@@ -364,6 +374,7 @@ public final class BridgeCore {
         Birth b = e.birth;
         if (b.born.contains(device)) {
             if (b.dead.containsKey(device) ? b.names(p.birth()) || b.beforeDeath(device, seq) : b.names(p.birth())) {
+                c.published(p.timestamp());
                 // Sent before the DDEATH, which it does not undo (SB19), or overtaken by the device's own data, which has brought it up.
                 if (JoiningRecord.marks(p)) b.joining.add(device);
                 if (b.dead.containsKey(device)) out.add(dead(f, DEVICE_DEAD, t.edge(), device));
@@ -376,6 +387,7 @@ public final class BridgeCore {
             out.add(dead(f, birthlessRun(e, MISSING_BIRTH).reason, t.edge(), device));
             return;
         }
+        c.published(p.timestamp());
         if (JoiningRecord.marks(p)) b.joining.add(device);
         Long et = p.aliasOnly() || joins(b, t, p) ? null : eventTime(p);   // a joining DBIRTH has no event time, only its birth time
         up(e, t.edge(), device, seq, out);
@@ -403,6 +415,7 @@ public final class BridgeCore {
         }
         if (!e.covered()) { out.add(dead(f, birthlessRun(e, BIRTHLESS).reason, t.edge(), device)); return; }
         Birth b = e.birth;
+        e.current.published(at);
         if (b.dead.containsKey(device) || (e.waiting.contains(device) && !b.names(p.birth()))) {
             refused(e, t, seq, out);
             out.add(dead(f, REPEAT_DEATH, t.edge(), device));
@@ -486,6 +499,7 @@ public final class BridgeCore {
             // Not for a numbered sample: Muninn's births take 0 and 1, so its data has 0 only after a wrap, and what was lost before it is a
             // gap. Nor for data that names this birth.
             if (seq == 0 && b.expectedSeq != 0 && sample == null && !b.names(p.birth())) { birthlessData(e, t, f, seq, MISSING_BIRTH, out); return; }
+            c.published(p.timestamp());
             // Data that names the latest birth proves that a waiting device is born again and its DBIRTH lost.
             if (b.dead.containsKey(device) || (e.waiting.contains(device) && !b.names(p.birth()))) {
                 refused(e, t, seq, out);
@@ -554,15 +568,14 @@ public final class BridgeCore {
             if (events.isEmpty() || repeated) out.add(dead(f, repeated ? REPEAT_DEATH : NO_DEVICE, t.edge(), null));
             return;
         }
-        target.end();
         if (target == e.current) {
             e.birth.died = true;
             e.request = null;
+            if (!target.devices.isEmpty()) down(e, out);
         }
-        if (target.devices.isEmpty()) { out.add(dead(f, NO_DEVICE, t.edge(), null)); return; }
-        if (target == e.current) {
-            down(e, out);
-        } else {
+        target.close();
+        if (target.devices.isEmpty() && out.isEmpty()) { out.add(dead(f, NO_DEVICE, t.edge(), null)); return; }
+        if (target != e.current) {
             List<Emitted> events = new ArrayList<>();
             boolean repeated = bornDeaths(e, target, t, STALE_DEATH, deathPayload(detected(e), d, b, f.payload()), null, events);
             out.addAll(events);
@@ -570,13 +583,16 @@ public final class BridgeCore {
         }
     }
 
-    /** {@code session-down} of the current connection for every device it has: from the connection's last event time for a device of the
+    /** {@code session-down} of the current connection for every device it has: from {@link Connection#end} for a device of the
      *  latest birth, from its own one for a device that did not come back under it. */
     private static void down(Edge e, List<Emitted> out) {
         Connection c = e.current;
+        // A gap that waits for its time starts at the last observation and lies in the end written here, unless that end starts earlier:
+        // the next birth may then close it before the gap's own start. Only a next birth in the millisecond of the gap leaves nothing of it.
+        if (c.end() < c.lastObservation()) closeGaps(e, null, c.end(), out);
         for (String d : List.copyOf(c.devices.keySet())) {
             Member m = c.devices.get(d);
-            if (m.of(e.birth)) end(e.birth, d, m.seq, c.lastObservation(), e.id, out);
+            if (m.of(e.birth)) end(e.birth, d, m.seq, c.end(), e.id, out);
             else leave(e, c, d, e.birth.ts, out);
         }
     }
@@ -615,14 +631,26 @@ public final class BridgeCore {
         Long detected = detected(e);
         Map<String, Object> payload = deathPayload(detected, d, b, f.payload());
         List<Emitted> events = new ArrayList<>();
-        for (Map.Entry<String, Long> x : named.entrySet())
-            events.add(new Emitted.SessionEvent(t.edge(), x.getKey(), null, b, SESSION_AMBIGUOUS, x.getValue(), payload));
+        for (Map.Entry<String, Long> x : named.entrySet()) {
+            // This shape names no birth, so the device's own last session-up would close its interval at once when its time is not after that
+            // birth, as with a source clock that is behind: the interval starts after that birth then, and the time before it is a gap.
+            Birth up = e.lastUp.get(x.getKey());
+            boolean closed = up != null && detected <= up.ts;
+            if (closed) {
+                Member m = e.current.devices.get(x.getKey());   // null when the device has ended since, or came up in an earlier connection
+                End end = up.ends.get(x.getKey());
+                events.add(gapEvent(e.id, x.getKey(), up, m != null ? m.seq : end != null ? end.atSeq() : x.getValue(), 0,
+                    m != null ? Math.min(m.lastObservation(), detected) : detected, up.ts + 1));
+            }
+            events.add(new Emitted.SessionEvent(t.edge(), x.getKey(), null, b, SESSION_AMBIGUOUS, x.getValue(),
+                closed ? deathPayload(up.ts + 1, d, b, f.payload()) : payload));
+        }
         boolean repeated = false;
         Connection c = e.current;
         if (c != null && !c.ended) {
             closeGaps(e, null, detected, out);
             repeated = bornDeaths(e, c, t, SESSION_AMBIGUOUS, payload, named.keySet(), events);
-            c.end();
+            c.close();
         }
         out.addAll(events);
         if (events.isEmpty() || repeated) out.add(dead(f, repeated ? REPEAT_DEATH : NO_DEVICE, t.edge(), null));
@@ -665,6 +693,7 @@ public final class BridgeCore {
         Birth b = e.birth;
         long bdSeq = b.connection.bdSeq;
         b.born.add(device);
+        e.lastUp.put(device, b);
         b.connection.devices.put(device, new Member(b, seq));
         e.waiting.remove(device);
         Map<String, Object> pl = new LinkedHashMap<>();
@@ -733,9 +762,13 @@ public final class BridgeCore {
         if (e.maxEventTime == null || eventTime > e.maxEventTime) e.maxEventTime = eventTime;
     }
 
-    /** detectedEventTime: the largest valid telemetry event time held for the edge; if none, the latest birth time; if neither, null.
-     *  Taken once, when the death (or the second birth) is observed. */
-    private static Long detected(Edge e) { return e.maxEventTime != null ? e.maxEventTime : e.latestBirthTs; }
+    /** detectedEventTime: the largest valid telemetry event time held for the edge; if none, the latest birth time; if neither, null. Not
+     *  after the last message of the latest connection, like {@link Connection#end}. Taken once, when the death (or the birth that ends the
+     *  connection) is observed. */
+    private static Long detected(Edge e) {
+        if (e.current == null) return null;
+        return Math.min(e.maxEventTime != null ? e.maxEventTime : e.latestBirthTs, e.current.lastPublish);
+    }
 
     private static Map<String, Object> deathPayload(Long detected, long rawPublishTs, long bdSeq, byte[] raw) {
         Map<String, Object> pl = new LinkedHashMap<>();
