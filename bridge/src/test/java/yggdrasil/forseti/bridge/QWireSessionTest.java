@@ -1095,4 +1095,139 @@ class QWireSessionTest {
         assertEquals(1, downs(out).size(), "D did not come back");
         assertEquals(List.of("repeat-death"), out.stream().filter(x -> x instanceof Emitted.DeadLetter).map(x -> ((Emitted.DeadLetter) x).reason()).toList());
     }
+
+    // --- an end that closes, and a connection that ends while a birth is missing ---
+
+    /** Data whose source clock runs {@code ahead} ms before Muninn's. */
+    private static Frame ahead(String device, long seq, long ts, long ahead) { return device("DDATA", E, device, seq, ts, scan(ts + ahead)); }
+    private static List<Object> detectedTimes(List<Emitted> out) {
+        return kind(out, "session-ambiguous").stream().map(x -> (Object) List.of(x.device(), x.birthPublishTs(), x.payload().get("detectedEventTime"))).toList();
+    }
+
+    @Test
+    void anEndStartsNoLaterThanTheLastMessageOfItsConnection() {
+        List<Frame> before = f(nbirth(E, 0, B1), device("DBIRTH", E, D, 1, B1 + 100, scan(B1 + 100)), ahead(D, 2, B1 + 3000, 600_000), ahead(D, 3, B1 + 2000, 600_000));
+        assertEquals(List.of(down(D, B1, 3, B1 + 3000)), downs(then(before, ndeath(E, 0, B1 + 9000))), "nor after the death's own time");
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, before);
+        core.accept(ncmdRebirth(E, B1 + 8000));
+        assertEquals(List.of(down(D, B1, 3, B1 + 3000)), downs(core.connectionLost()));
+        assertEquals(List.of(List.of(D, B1, B1 + 3000)), detectedTimes(then(before, ndeath(E, 9, B1 + 9000))));
+        assertEquals(List.of(List.of(D, B1, B1 + 2500)), detectedTimes(then(before, nbirth(E, 0, B1 + 2500))), "nor after the birth that ends it");
+        // the times of messages of a birth that was not seen are not of this connection
+        assertEquals(List.of(List.of(D, B1, B1 + 3000)), detectedTimes(then(cat(before, f(ahead(D, 0, B1 + 50_000, 600_000), ahead(D, 1, B1 + 51_000, 600_000))), nbirth(E, 1, B1 + 60_000))));
+        // a source clock that is behind changes nothing
+        assertEquals(List.of(down(D, B1, 2, B1 + 1000)), downs(then(f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 100), ahead(D, 2, B1 + 3000, -2000)), ndeath(E, 0, B1 + 9000))));
+    }
+
+    @Test
+    void everyMessageOfTheConnectionCountsForItsLastTime() {
+        List<Frame> before = f(nbirth(E, 0, B1), device("DBIRTH", E, D, 1, B1 + 100, scan(B1 + 600_000)));
+        assertEquals(List.of(down(D, B1, 1, B1 + 100)), downs(then(before, ndeath(E, 0, B1 + 9000))));
+        assertEquals(List.of(down(D, B1, 1, B1 + 700)), downs(then(cat(before, f(device("DBIRTH", E, D2, 2, B1 + 700, scan(null)), ddeath(D2, 3, B1 + 400))), ndeath(E, 0, B1 + 9000))).stream()
+            .filter(x -> ((List<?>) x).get(0).equals(D)).toList());
+        assertEquals(List.of(down(D, B1, 1, B1 + 800)), downs(then(cat(before, f(device("DBIRTH", E, D2, 2, B1 + 700, scan(null)), ddeath(D2, 3, B1 + 800))), ndeath(E, 0, B1 + 9000))).stream()
+            .filter(x -> ((List<?>) x).get(0).equals(D)).toList());
+        assertEquals(List.of(down(D, B2, 1, B2)), downs(then(cat(before, f(ncmdRebirth(E, B2), nbirth(E, 0, B2), device("DBIRTH", E, D, 1, B2 - 10, scan(B2 + 600_000)))), ndeath(E, 0, B2 + 9000))));
+    }
+
+    @Test
+    void aBirthAfterAMissingOneEndsTheOldConnection() {
+        List<Frame> before = f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), dbirth(E, D2, 2, B1 + 2000), timeless(D, 5, B1 + 3000), ddata(E, D, 0, B2 + 3000));
+        for (long bdSeq : new long[]{0, 1}) {
+            BridgeCore core = new BridgeCore(Map.of());
+            feed(core, before);
+            List<Emitted> out = core.accept(nbirth(E, bdSeq, B2));
+            assertEquals(List.of(List.of(D, B1, B1 + 2000), List.of(D2, B1, B1 + 2000)), detectedTimes(out));
+            assertEquals(List.of(List.of(D, B1, 5L, B1 + 2000, B2, 2L), List.of(D2, B1, 5L, B1 + 2000, B2, 2L)), gaps(out), "the gap that waited is written once");
+            assertEquals(java.util.Set.of("detectedEventTime", "rawPublishTs", "bdSeq", "payloadDigest"), kind(out, "session-ambiguous").get(0).payload().keySet());
+            assertEquals(List.of(), reasons(out));
+            List<Emitted> later = new ArrayList<>(core.accept(dbirth(E, D, 1, B2 + 1000)));
+            // its own death, if it still comes, ends nothing of the new connection
+            later.addAll(core.accept(ndeath(E, 0, B1 - 10)));
+            assertEquals(List.of(), downs(later));
+            if (bdSeq == 1) {
+                assertEquals(List.of(), kind(later, "session-ambiguous"));
+                assertEquals(List.of("repeat-death"), reasons(later));
+            }
+            assertEquals(List.of(down(D, B2, 1, B2 + 1000)), downs(core.accept(ndeath(E, bdSeq, B2 + 9000))));
+        }
+    }
+
+    @Test
+    void aRepeatedEndStaysOnRecordBesideANewOne() {
+        List<Frame> before = f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), dbirth(E, D2, 2, B1 + 2000), ndeath(E, 9, B1 + 2500), ddata(E, D2, 3, B1 + 3000));
+        List<Emitted> out = then(before, nbirth(E, 0, B2));
+        assertEquals(List.of(List.of(D2, B1, B1 + 3000)), detectedTimes(out));
+        assertEquals(List.of("repeat-death"), reasons(out));
+    }
+
+    @Test
+    void theUnknownIntervalOfAnUnseenBirthIsNotClosedByTheBirthBeforeIt() {
+        // the source clock is 10 s behind: the last observation is before the birth it came under
+        List<Frame> before = f(nbirth(E, 0, B1), device("DBIRTH", E, D, 1, B1 + 100, scan(B1 - 9900)), ahead(D, 0, B2 + 3000, -10_000));
+        List<Emitted> out = then(before, ndeath(E, 0, B1 - 10));
+        assertEquals(List.of(List.of(D, B1, 1L, B1 - 9900, B1 + 1, 0L)), gaps(out), "what the later start leaves out");
+        Emitted.SessionEvent a = kind(out, "session-ambiguous").get(0);
+        assertNull(a.birthPublishTs());
+        assertEquals(B1 + 1, a.payload().get("detectedEventTime"));
+        // also of a device that has ended since
+        List<Emitted> ended = then(cat(before.subList(0, 2), f(ddeath(D, 2, B1 + 200), ahead(D2, 0, B2 + 2900, -10_000), ahead(D, 1, B2 + 3000, -10_000))), ndeath(E, 0, B1 - 10));
+        assertEquals(List.of(List.of(D, B1, 2L, B1 - 9900, B1 + 1, 0L)), gaps(ended));
+        // also when more births came since than the bridge holds
+        List<Frame> since = new ArrayList<>(before.subList(0, 2));
+        since.addAll(f(ddeath(D, 2, B1 + 200), ndeath(E, 0, B1 + 300)));
+        for (int i = 1; i < 5; i++) since.addAll(f(nbirth(E, i, B1 + i * 1000), ndeath(E, i, B1 + i * 1000 + 100)));
+        List<Emitted> old = then(cat(since, f(nbirth(E, 5, B1 + 5000), ahead(D, 0, B1 + 5100, -20_000))), ndeath(E, 5, B1 + 5200));
+        assertEquals(List.of(List.of(D, B1, 2L, B1 - 9900, B1 + 1, 0L)), gaps(old));
+        assertEquals(B1 + 1, kind(old, "session-ambiguous").get(0).payload().get("detectedEventTime"));
+        // a device that never came up has no session-up that could close it
+        List<Emitted> stranger = then(cat(before, f(ahead(D2, 1, B2 + 3100, -10_000))), ndeath(E, 0, B1 - 10));
+        assertEquals(List.of(B1 + 1, B1 - 9900), kind(stranger, "session-ambiguous").stream().map(x -> x.payload().get("detectedEventTime")).toList());
+        List<Emitted> usual = then(f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), ddata(E, D, 0, B2 + 3000)), ndeath(E, 0, B1 - 10));
+        assertEquals(List.of(), gaps(usual));
+        assertEquals(B1 + 1000, kind(usual, "session-ambiguous").get(0).payload().get("detectedEventTime"));
+    }
+
+    @Test
+    void aBirthAfterAMissingOneIsNotRefusedWhenNoDeviceIsLeft() {
+        List<Frame> before = f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), ddeath(D, 2, B1 + 2000), ddata(E, D2, 0, B2 + 3000));
+        assertEquals(List.of(), then(before, nbirth(E, 1, B2)));
+    }
+
+    @Test
+    void theBridgeLosingTheBrokerEndsAConnectionWhoseNextBirthIsMissing() {
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), dbirth(E, D2, 2, B1 + 2000), ddata(E, D, 0, B2 + 3000)));
+        List<Emitted> lost = core.connectionLost();
+        assertEquals(List.of(down(D, B1, 1, B1 + 2000), down(D2, B1, 2, B1 + 2000)), downs(lost));
+        assertEquals(List.of(), core.connectionLost(), "once");
+        List<Emitted> death = core.accept(ndeath(E, 0, B1 - 10));
+        assertEquals(List.of(D), kind(death, "session-ambiguous").stream().map(Emitted.SessionEvent::device).toList(), "only the device the unseen birth's data named");
+    }
+
+    @Test
+    void aGapThatWaitsIsWrittenWithTheEnd() {
+        BridgeCore core = new BridgeCore(Map.of());
+        feed(core, f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), timeless(D, 4, B1 + 3000)));
+        List<Emitted> lost = core.connectionLost();
+        assertEquals(List.of(down(D, B1, 4, B1 + 1000)), downs(lost));
+        assertEquals(List.of(List.of(D, B1, 4L, B1 + 1000, B1 + 1000, 2L)), gaps(lost), "a birth of that millisecond leaves nothing of the end");
+        // a source clock that runs ahead: the end starts earlier, and the next birth may close it before the gap's own start
+        List<Frame> fast = f(nbirth(E, 0, B1), device("DBIRTH", E, D, 1, B1 + 100, scan(B1 + 900)), device("DDATA", E, D, 3, B1 + 200, scan(null)));
+        BridgeCore ahead = new BridgeCore(Map.of());
+        feed(ahead, fast);
+        for (List<Emitted> end : List.of(then(fast, ndeath(E, 0, B1 + 300)), ahead.connectionLost())) {
+            assertEquals(List.of(down(D, B1, 3, B1 + 200)), downs(end));
+            assertEquals(List.of(List.of(D, B1, 3L, B1 + 900, B1 + 200, 1L)), gaps(end));
+        }
+    }
+
+    @Test
+    void onlyABirthAfterAMissingOneSettlesTheDeathOfTheOldConnection() {
+        List<Frame> before = f(nbirth(E, 0, B1), dbirth(E, D, 1, B1 + 1000), nbirth(E, 0, B2), dbirth(E, D, 1, B2 + 1000), ndeath(E, 0, B2 + 2000), nbirth(E, 1, B2 + 60_000), dbirth(E, D, 1, B2 + 61_000));
+        List<Emitted> out = then(before, ndeath(E, 0, B1 - 10));
+        assertEquals(1, kind(out, "session-ambiguous").size(), "as before");
+        assertEquals(List.of(), reasons(out));
+    }
 }
