@@ -5,11 +5,13 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -35,7 +37,9 @@ import org.eclipse.tahu.message.model.MetricDataType;
  * (spec Decision 10) while a missing NBIRTH is signalled (data without a birth, a DBIRTH repeated without an NBIRTH, a {@code seq}
  * returning to 0 without an NBIRTH), while two unended connections have births out of arrival order, or when another connection's
  * birth has the death's millisecond; every death is then {@code session-ambiguous}. A death closing the latest connection is
- * {@code session-down}; one closing an earlier connection is {@code stale-death} and leaves the current session open.
+ * {@code session-down}; one closing an earlier connection is {@code stale-death} and leaves the current session open. The devices of that
+ * earlier connection have their {@code session-down} by then: the NBIRTH of another connection writes it, so the break
+ * is on record also when the death comes late or never.
  *
  * <p>Data of a connection whose NBIRTH the bridge never observed is never written as a process message (plan D4): it goes to the
  * dead-letter, and the edge's next NDEATH yields the birthless {@code session-ambiguous} once per device that data named, or nothing.
@@ -75,6 +79,7 @@ public final class BridgeCore {
     private final Map<String, String> pins;
     private final Set<String> joining;
     private final Map<String, Edge> edges = new HashMap<>();
+    private final Set<Emitted> nextBirthEnds = Collections.newSetFromMap(new IdentityHashMap<>());   // of the last frame
     private final Set<String> unpinned = new TreeSet<>();
     private long brokenOrigins, lateRebirths, otherStreams;
     /** Identity of every born stale-death and session-ambiguous emitted, to the payload digest of the death that made it. */
@@ -132,7 +137,7 @@ public final class BridgeCore {
         boolean strictAfter;      // opened by a second NBIRTH with the same bdSeq: a death closes it only by (i) with a later timestamp
         boolean ended;
         boolean unseen;           // ended without its own death, which, if it still comes, is already covered
-        final Map<String, Member> devices = new LinkedHashMap<>();       // every device of the connection that nothing has ended
+        final Map<String, Member> devices = new LinkedHashMap<>();       // its devices that no death has ended and that are not missing under a later birth
         final List<PendingGap> pending = new ArrayList<>();
         Long lastEventTime;       // event time of the last received telemetry message (DBIRTH or DDATA) of the connection that had one
         long lastPublish = Long.MIN_VALUE;   // the largest payload time of its messages: no later birth of the edge is before it while its clock runs forward
@@ -160,7 +165,7 @@ public final class BridgeCore {
         final Set<String> born = new LinkedHashSet<>();        // devices that came up under it
         final Set<String> joining = new HashSet<>();           // devices whose DBIRTH under it carries record_kind
         final Map<String, Long> dead = new HashMap<>();        // devices a DDEATH of it ended, and the seq of that DDEATH
-        final Map<String, End> ends = new HashMap<>();         // the last session-down written of each device
+        final Map<String, End> ends = new HashMap<>();         // the last session-down of each device, for a late DDEATH; not one that the NBIRTH of another connection wrote
         long expectedSeq = 1;
         final List<Loss> losses = new ArrayList<>();           // every loss under it, the oldest first
         long lastObservation;                                  // of its connection when the next birth came
@@ -264,8 +269,11 @@ public final class BridgeCore {
 
     Set<String> edges() { return edges.keySet(); }
 
-    /** The open sessions of an edge: those of its current connection. An earlier connection that still waits for its death gives a
-     *  stale-death at most, which opens no interval. */
+    /** Whether {@code e}, a record of the last frame, is an end that the NBIRTH of another connection wrote with no death seen. */
+    boolean endedByNextBirth(Emitted e) { return nextBirthEnds.contains(e); }
+
+    /** The open sessions of an edge: those of its current connection. An earlier connection that still waits for its death has
+     *  its session-down already. */
     List<Open> open(String edgeKey) {
         Edge e = edges.get(edgeKey);
         List<Open> l = new ArrayList<>();
@@ -307,6 +315,7 @@ public final class BridgeCore {
 
     /** Everything to write for one frame, in order. */
     public List<Emitted> accept(Frame f) {
+        nextBirthEnds.clear();
         List<Emitted> out = new ArrayList<>();
         SparkplugTopic t = SparkplugTopic.parse(f.topic());
         if (t == null) { out.add(dead(f, MALFORMED, null, null)); return out; }
@@ -343,6 +352,7 @@ public final class BridgeCore {
      *  Every open session ends here as {@code session-down} from its last event time, and the edge's data is birthless until its next
      *  NBIRTH, exactly as after a restart of the bridge, except that the break is on record. */
     public List<Emitted> connectionLost() {
+        nextBirthEnds.clear();
         List<Emitted> out = new ArrayList<>();
         for (Edge e : new java.util.TreeMap<>(edges).values()) {
             e.request = null;
@@ -389,6 +399,14 @@ public final class BridgeCore {
         if (open) {
             closeGaps(e, null, ts, out);   // the gaps still open belong to the birth that ends here
             for (String d : List.copyOf(cur.devices.keySet())) if (!cur.devices.get(d).of(e.birth)) leave(e, cur, d, ts, out);   // not back under it
+            // Another connection: this one is over, whether or not its NDEATH ever comes. Its devices end here exactly as that NDEATH would
+            // have ended them had it come first. The connection itself stays open, so that the NDEATH can still be assigned to it.
+            // The end is not kept in Birth.ends: a birth may close it before a DDEATH that comes late, which then writes an end of its own.
+            if (!same && e.birthless == null) cur.devices.forEach((d, m) -> {
+                Emitted.SessionEvent down = downEvent(e.id, d, m.birth, cur.bdSeq, m.seq, cur.end());
+                nextBirthEnds.add(down);
+                out.add(down);
+            });
         }
         if (rebirth || later) {
             // Muninn sends such a birth when its device is back (SB12), and the DDEATH before it may have been lost: without a request that
@@ -546,7 +564,7 @@ public final class BridgeCore {
                 boolean shown = b != e.birth && missing != 0 && missing < SEQ_MOD / 2;
                 unseen(e, b.connection, device, up, seq, b == e.birth ? e.birthless.ahead : shown ? missing : 0, at, shown ? b.lastObservation : at, out);
             } else if (missing != 0) out.add(gapEvent(t.edge(), device, b, seq, missing, b == e.birth ? b.connection.lastObservation() : b.lastObservation, at));
-            // Two ends with one atSeq would be one identity with two contents, an IDENTITY_CONFLICT; the time between is a gap then.
+            // Two ends in Birth.ends with one atSeq would be one identity with two contents, an IDENTITY_CONFLICT; the time between is a gap then.
             if (end != null && end.atSeq() == seq) out.add(gapEvent(t.edge(), device, b, seq, 1, at, end.from()));
             else end(b, device, seq, at, t.edge(), out);
         }

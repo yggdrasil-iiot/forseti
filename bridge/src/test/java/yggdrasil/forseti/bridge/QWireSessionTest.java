@@ -135,11 +135,10 @@ class QWireSessionTest {
     void aDeathOvertakenByARequestedBirthOrANewConnectionIsWrittenForItsOwnSession() {
         List<Frame> first = f(born(nbirth(E, 0, B1), 1), born(dbirth(E, D, 1, B1 + 1000), 1), born(ddata(E, D, 2, B1 + 2000), 1));
         List<Frame> after = f(born(dbirth(E, D, 1, B2 + 1000), 2), born(ddeath(D, 3, B1 + 9000), 1), born(ddata(E, D, 2, B2 + 2000), 2));
-        for (List<Frame> l : List.of(cat(first, f(ncmdRebirth(E, B2), born(nbirth(E, 0, B2), 2)), after), cat(first, f(born(nbirth(E, 1, B2), 2)), after))) {
-            List<Emitted> out = feed(l);
-            Emitted.SessionEvent down = kind(out, "session-down").get(0);
-            assertEquals(List.of(B1, 0L, 3L, B1 + 9000), List.of(down.birthPublishTs(), down.bdSeq(), down.atSeq(), down.payload().get("from")));
-            assertEquals(1, kind(out, "session-down").size());
+        List<Emitted> requested = feed(cat(first, f(ncmdRebirth(E, B2), born(nbirth(E, 0, B2), 2)), after)), connection = feed(cat(first, f(born(nbirth(E, 1, B2), 2)), after));
+        assertEquals(List.of(down(D, B1, 3, B1 + 9000)), downs(requested));
+        assertEquals(List.of(down(D, B1, 2, B1 + 2000), down(D, B1, 3, B1 + 9000)), downs(connection), "the birth of another connection ended it first, at the last observation");
+        for (List<Emitted> out : List.of(requested, connection)) {
             assertEquals(0, kind(out, "seq-gap").size());
             assertEquals(List.of(2L, 2L), seqs(out));
             assertEquals(List.of(), reasons(out));
@@ -150,7 +149,7 @@ class QWireSessionTest {
     void aDeathOfTheStreamBeforeDoesNotEndTheNewStream() {
         List<Emitted> out = feed(f(born(nbirth(E, 0, B1), 9), born(dbirth(E, D, 1, B1 + 1000), 9), born(nbirth(E, 1, B2), S2, 1), born(dbirth(E, D, 1, B2 + 1000), S2, 1),
             born(ddeath(D, 2, B1 + 9000), 9), born(ddata(E, D, 2, B2 + 2000), S2, 1)));
-        assertEquals(List.of(up(D, B1, 0, 1), up(D, B2, 1, 1), ev("session-down", D, B1, 0, 2L)), events(out));
+        assertEquals(List.of(up(D, B1, 0, 1), ev("session-down", D, B1, 0, 1L), up(D, B2, 1, 1), ev("session-down", D, B1, 0, 2L)), events(out));
         assertEquals(List.of(2L), seqs(out));
     }
 
@@ -717,13 +716,20 @@ class QWireSessionTest {
             List<Sent> l = new ArrayList<>(delivered(history(r), r));
             l.removeIf(s -> s.kind().equals("NBIRTH") && r.nextInt(6) == 0);
             for (int i = 0; i < l.size(); i++) if (l.get(i).kind().equals("NBIRTH") && r.nextInt(3) == 0) l.add(Math.min(l.size() - 1, i + r.nextInt(8)), l.remove(i));
-            List<Emitted> out = run(l);
-            noRecordOfAnotherBirth(seed, l, out);
-            Map<String, Object> ends = new java.util.HashMap<>();
-            for (Emitted.SessionEvent s : kind(out, "session-down")) {
-                Object other = ends.put(s.device() + "@" + s.birthPublishTs() + "#" + s.bdSeq() + "#" + s.atSeq(), s.payload());
-                assertTrue(other == null || other.equals(s.payload()), "seed " + seed + ": " + s + " after " + other);
+            BridgeCore core = new BridgeCore(Map.of());
+            List<Emitted> out = new ArrayList<>();
+            Map<String, Object> ends = new java.util.HashMap<>(), by = new java.util.HashMap<>();
+            for (Sent x : l) {
+                List<Emitted> now = x.frame() == null ? core.connectionLost() : core.accept(x.frame());
+                out.addAll(now);
+                for (Emitted.SessionEvent s : kind(now, "session-down")) {
+                    String id = s.device() + "@" + s.birthPublishTs() + "#" + s.bdSeq() + "#" + s.atSeq();
+                    Object other = ends.put(id, s.payload()), first = by.put(id, core.endedByNextBirth(s) ? "the next connection" : x.kind());
+                    // Two contents only where the NBIRTH of another connection wrote the first end: a late DDEATH still writes its own.
+                    assertTrue(other == null || other.equals(s.payload()) || ("the next connection".equals(first) && x.kind().equals("DDEATH")), "seed " + seed + ": " + s + " after " + other);
+                }
             }
+            noRecordOfAnotherBirth(seed, l, out);
         }
     }
 
@@ -915,7 +921,7 @@ class QWireSessionTest {
         long b3 = B2 + 60_000;
         List<Emitted> requested = then(cat(onlyD2Back(), f(ncmdRebirth(E, b3 - 10))), born(nbirth(E, 0, b3), 9));
         assertEquals(List.of(down(D, B1, 3, B1 + 3000)), downs(requested), "D2 may still come back under 9");
-        assertEquals(List.of(down(D, B1, 3, B1 + 3000)), downs(then(onlyD2Back(), born(nbirth(E, 1, b3), 9))), "another connection");
+        assertEquals(List.of(down(D, B1, 3, B1 + 3000), down(D2, B2, 1, B2 + 1000)), downs(then(onlyD2Back(), born(nbirth(E, 1, b3), 9))), "another connection");
         assertEquals(List.of(down(D, B1, 3, B1 + 3000), down(D2, B2, 1, B2 + 1000)), downs(then(onlyD2Back(), born(nbirth(E, 0, b3), 9))), "a birth of Muninn's own");
         List<Emitted> second = then(onlyD2Back(), nbirth(E, 0, b3));
         assertEquals(List.of(ev("session-down", D, B1, 0, 3L), ev("session-ambiguous", D2, B2, 0, 1L)), events(second), "a second birth without a request");

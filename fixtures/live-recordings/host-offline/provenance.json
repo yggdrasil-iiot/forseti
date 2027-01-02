@@ -2,7 +2,7 @@
   "kind": "forseti-live-recording-provenance",
   "provenanceVersion": 1,
   "name": "host-offline",
-  "runId": "20261116t045603z",
+  "runId": "20270102t004550z",
   "placement": "dedicated",
   "attribution": "occupancy-join",
   "stream": "line2-dedicated",
@@ -46,16 +46,16 @@
   },
   "liveFixtures": {
     "lock": "fixtures/live/lock.json",
-    "sha256": "747b49037dbf29ac1b3b9214528672db187f83f8ed88bd78df07cbfaf0180461",
+    "sha256": "bc4eaf41e9d2466d0ad786cd1bbf369ceec372fb6c361bf7d5e2e94c33e9bc91",
     "bifrost": "a405cb60ff032f5d870b35106fe2dbbca78c1552",
-    "tyr": "a113ef8f104004aae53de943a4b035e6870448db"
+    "tyr": "2d64d81f1b34f1b30a8e3e8476c6f71c8dd441ae"
   },
   "jars": {
     "bifrost-sim": "e80aa5e361f6d6085038869d51e5b77321a4109e6aa8d920155224c2a969522f",
     "muninn": "ce8d92ed2534e592a57282915e51f3b081901ec3c459fe17018fb271ef986e03",
-    "forseti": "2fcb01afd91fb066db9470d84755f50f0b1e3c3f73ace85b8aff0356292ebb48",
-    "forseti-loop": "cfb473950b3de8f038b782ca34a26f3a00974d499d6c084929a2a7133ee81bd8",
-    "forseti-bridge": "4130466def818b799287b835f540a1895853a3f5e962f356ca952cf453c3cc4a"
+    "forseti": "93b5cc7cfa194f57c3b4228e6c125923f212347dace90f1e11f74d3b7b102994",
+    "forseti-loop": "e97a2909a8c1eb3c130bf733b84a9b5ade90b746a81db644beddab558227683f",
+    "forseti-bridge": "19d7133ea11f9971dbbf94d24eb313ea274875d4ab2072da413e074697f85dd5"
   },
-  "manifestSha256": "1f8f52a7eda91e9bd6c993822553e36a44c9a0312c175e2247f6cd374e4d12cb"
+  "manifestSha256": "0dfd428f62a49bb89eb2680030179ca852933fa57449ef64928752e3d8f876f0"
 }
