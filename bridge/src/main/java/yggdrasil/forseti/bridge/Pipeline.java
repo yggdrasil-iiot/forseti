@@ -17,6 +17,7 @@ public final class Pipeline {
     private final RawFrameLog log;
     private final Consumer<Emitted.SessionEvent> sessions;
     private SessionStore store;
+    private EdgeNotices notices;
 
     /** @param log the raw-frame log, or null when the run keeps none */
     public Pipeline(BridgeCore core, List<Stage> stages, Sink sink, Records.Topics topics, RunRecord run, RawFrameLog log) {
@@ -48,6 +49,20 @@ public final class Pipeline {
         return this;
     }
 
+    /** Tells {@code notices} what the core made of each frame. */
+    Pipeline tell(EdgeNotices notices) { this.notices = notices; return this; }
+
+    /** A notice is never a reason to lose a record: after a failure the run goes on without them. */
+    private void notice(Consumer<EdgeNotices> c) {
+        if (notices == null) return;
+        try { c.accept(notices); }
+        catch (RuntimeException e) {
+            EdgeNotices failed = notices;
+            notices = null;
+            failed.failed(e);
+        }
+    }
+
     public List<InputStage> inputs() { return inputs; }
     public List<Stage> stages() { return stages; }
     public RunRecord run() { return run; }
@@ -58,13 +73,17 @@ public final class Pipeline {
             run.connectionLost();
             if (log != null) log.append(f);
             List<Emitted> l = core.connectionLost();
+            notice(n -> n.connectionLost(core));
             if (store != null) store.before(core.edges(), l, core);
             through(0, l, now);
+            notice(EdgeNotices::tick);
             return;
         }
         run.frame();
         if (log != null) log.append(f);
+        notice(EdgeNotices::received);
         frames(0, List.of(f), now);
+        notice(EdgeNotices::tick);
     }
 
     /** The frames through the input stages from {@code from} on, then each through the core and the D3 stages. */
@@ -77,6 +96,7 @@ public final class Pipeline {
         }
         for (Frame x : cur) {
             List<Emitted> l = core.accept(x);
+            notice(n -> n.after(x, l, core));
             SparkplugTopic t = store == null ? null : SparkplugTopic.parse(x.topic());
             if (t != null) store.before(java.util.Set.of(t.edgeKey()), l, core);
             through(0, l, now);
@@ -88,6 +108,7 @@ public final class Pipeline {
     public void tick(long now) {
         for (int i = 0; i < stages.size(); i++) through(i + 1, stages.get(i).tick(now), now);
         if (store != null) store.tick(now, core);
+        notice(EdgeNotices::tick);
     }
 
     /** End of the run: every held frame and record is released and written, then every write is acknowledged. */
@@ -96,6 +117,7 @@ public final class Pipeline {
         for (int i = 0; i < stages.size(); i++) through(i + 1, stages.get(i).drain(now), now);
         sink.flush();
         if (store != null) store.stop(core);
+        notice(EdgeNotices::finish);
     }
 
     private void through(int from, List<Emitted> records, long now) {

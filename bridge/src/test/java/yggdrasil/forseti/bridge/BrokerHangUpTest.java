@@ -13,7 +13,7 @@ class BrokerHangUpTest {
         AtomicInteger taken = new AtomicInteger();
         String id = "hang-up-" + System.nanoTime();
         try (ServerSocket server = hangsUp(taken)) {
-            MqttSource source = new MqttSource("tcp://127.0.0.1:" + server.getLocalPort(), id, new FrameQueue(10, 1_000), System::currentTimeMillis, true, () -> {});
+            MqttSource source = new MqttSource("tcp://127.0.0.1:" + server.getLocalPort(), id, new FrameQueue(10, 1_000), System::currentTimeMillis, true, () -> {}, System.err::println);
             for (int i = 0; i < 200 && taken.get() < 4; i++) Thread.sleep(100);   // two attempts, each asks for MQTT 3.1.1 and then 3.1
             source.close();
             assertTrue(taken.get() >= 4, "connections taken: " + taken);

@@ -3,6 +3,7 @@ package yggdrasil.forseti.bridge;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
 import org.eclipse.paho.client.mqttv3.MqttCallback;
@@ -25,12 +26,15 @@ public final class MqttSource implements AutoCloseable {
 
     private final MqttClient client;
     private final Runnable subscribed;
+    private final Consumer<String> log;
     private final ScheduledThreadPoolExecutor connector;   // null without reconnect
     private long wait = FIRST_WAIT_MS;                  // connector thread only
 
-    /** @param subscribed run after every successful subscription */
-    public MqttSource(String broker, String clientId, FrameQueue queue, LongSupplier clock, boolean reconnect, Runnable subscribed) throws MqttException {
+    /** @param subscribed run after every successful subscription
+     *  @param log takes the line of a lost connection or a failed attempt and must not wait: the reconnect comes after it */
+    public MqttSource(String broker, String clientId, FrameQueue queue, LongSupplier clock, boolean reconnect, Runnable subscribed, Consumer<String> log) throws MqttException {
         this.subscribed = subscribed;
+        this.log = log;
         this.connector = !reconnect ? null : new ScheduledThreadPoolExecutor(1, r -> {
             Thread t = new Thread(r, "mqtt-reconnect");
             t.setDaemon(true);
@@ -41,7 +45,7 @@ public final class MqttSource implements AutoCloseable {
         client.setCallback(new MqttCallback() {
             @Override public void connectionLost(Throwable cause) {
                 if (connector == null) { queue.fail(new BridgeFailure("MQTT connection lost", cause)); return; }
-                System.err.println("[BRIDGE] MQTT connection lost: " + cause);
+                log.accept("[BRIDGE] MQTT connection lost: " + cause);
                 queue.offer(Frame.connectionLost(clock.getAsLong()));
                 retry();
             }
@@ -68,7 +72,7 @@ public final class MqttSource implements AutoCloseable {
             connect();
             wait = FIRST_WAIT_MS;
         } catch (MqttException e) {
-            System.err.println("[BRIDGE] MQTT connect failed: " + e);
+            log.accept("[BRIDGE] MQTT connect failed: " + e);
             // Connected but not subscribed is no use, and Paho reports no loss for a disconnect the client asks for.
             try { if (client.isConnected()) client.disconnectForcibly(0, 1_000); } catch (MqttException ignored) { /* the next attempt tells */ }
             retry();
