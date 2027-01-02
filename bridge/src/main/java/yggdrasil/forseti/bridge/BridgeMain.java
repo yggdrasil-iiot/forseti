@@ -33,7 +33,8 @@ import java.util.concurrent.TimeUnit;
  * connection stayed up is therefore born again only when Muninn runs with {@code --confirm} (its {@code store-confirmation.md}).
  * Once subscribed it prints {@code [BRIDGE] subscribed <filter> on <broker>}, and then {@code [BRIDGE] session <kind> <edge> <device>}
  * for every session event it writes; a runner starts the publishers only after that line, so
- * no birth precedes the subscription. {@code --stop-file} is the stop signal of a runner that cannot deliver SIGTERM to a JVM (on
+ * no birth precedes the subscription. While it refuses data of an edge because of its birth it says so on standard error ({@link EdgeNotices}).
+ * {@code --stop-file} is the stop signal of a runner that cannot deliver SIGTERM to a JVM (on
  * Windows a terminated process runs no shutdown hook): the bridge checks for the file between frames and stops as on SIGTERM.
  * With {@code --session-store} the bridge keeps its open sessions in that directory. At its start it ends the sessions the run before left
  * open, with a {@code session-down} each, before it takes a frame; a stop writes nothing. {@code --close-sessions true} does only that
@@ -110,9 +111,11 @@ public final class BridgeMain {
             try { done.await(120, TimeUnit.SECONDS); } catch (InterruptedException e) { main.interrupt(); }
         }));
         int exit = 0;
+        ErrorLog err = new ErrorLog(4_000, 8_000_000, System.err::println);
         try (KafkaSink sink = KafkaSink.connect(a.get("kafka"), clientId, Long.parseLong(a.getOrDefault("buffer-bytes", "33554432")));
              RawFrameLog log = a.containsKey("raw-log") ? new RawFrameLog(Path.of(a.get("raw-log"))) : null) {
-            Pipeline pipeline = new Pipeline(core, inputs, stages, sink, topics, run, log, BridgeMain::printSession);
+            Pipeline pipeline = new Pipeline(core, inputs, stages, sink, topics, run, log, BridgeMain::printSession)
+                .tell(new EdgeNotices(() -> System.nanoTime() / 1_000_000, err));
             if (store != null) {
                 store.recover(sink, run, BridgeMain::printSession);
                 pipeline.keep(store);
@@ -120,7 +123,7 @@ public final class BridgeMain {
             if (!closeOnly) try (MqttSource source = new MqttSource(a.get("mqtt"), clientId, queue, System::currentTimeMillis, reconnect, () -> {
                 System.out.println("[BRIDGE] subscribed " + MqttSource.FILTER + " on " + a.get("mqtt"));
                 System.out.flush();
-            })) {
+            }, err)) {
                 while (true) {
                     synchronized (stop) { if (stop[0]) break; }
                     if (stopRequested(stopFile)) break;
@@ -134,7 +137,7 @@ public final class BridgeMain {
             run.end("stopped", null);
         } catch (Exception e) {
             run.end("failed", e.toString());
-            System.err.println("[BRIDGE] failed: " + e);
+            err.fail("[BRIDGE] failed: " + e);
             exit = 1;
         } finally {
             run.pins(a.containsKey("routing"), core.unpinnedSeen());
@@ -143,15 +146,18 @@ public final class BridgeMain {
             run.otherStreams(core.otherStreams());
             run.held(core.held());
             if (store != null) run.store(store.record());
-            if (runRecord != null) run.write(runRecord, inputs, stages);
-            if (storeFile != null) storeFile.close();
-            done.countDown();
+            try (SessionStoreFile closed = storeFile) {   // also when the record cannot be written
+                if (runRecord != null) run.write(runRecord, inputs, stages);
+            } finally {
+                err.close();
+                done.countDown();
+            }
         }
         if (exit != 0) Runtime.getRuntime().halt(exit);
     }
 
     /** {@code [BRIDGE] session <kind> <edge> <device>}: a runner waits for the session-up of every device before it drives. */
-    static String sessionLine(Emitted.SessionEvent e) { return "[BRIDGE] session " + e.kind() + " " + e.edge() + " " + e.device(); }
+    static String sessionLine(Emitted.SessionEvent e) { return "[BRIDGE] session " + e.kind() + " " + EdgeNotices.name(e.edge()) + " " + EdgeNotices.name(e.device()); }
 
     private static void printSession(Emitted.SessionEvent e) {
         System.out.println(sessionLine(e));

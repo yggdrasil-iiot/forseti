@@ -269,6 +269,22 @@ public final class BridgeCore {
 
     Set<String> edges() { return edges.keySet(); }
 
+    /** Whether no observed birth covers the edge's data since a message, or a lost connection of the bridge, showed it. */
+    boolean withoutBirth(String edgeKey) {
+        Edge e = edges.get(edgeKey);
+        return e != null && e.birthless != null;
+    }
+
+    long countWithoutBirth() { return edges.values().stream().filter(e -> e.birthless != null).count(); }
+
+    /** The keys of those edges, in order. */
+    List<String> edgesWithoutBirth() {
+        List<String> l = new ArrayList<>();
+        edges.forEach((k, e) -> { if (e.birthless != null) l.add(k); });
+        Collections.sort(l);
+        return l;
+    }
+
     /** Whether {@code e}, a record of the last frame, is an end that the NBIRTH of another connection wrote with no death seen. */
     boolean endedByNextBirth(Emitted e) { return nextBirthEnds.contains(e); }
 
