@@ -12,8 +12,8 @@
       },
       "unitId": "UNIT0000000000001",
       "station": "site-071:line2:station1",
-      "enter": 1794805052861,
-      "leave": 1794805112860,
+      "enter": 1798850909486,
+      "leave": 1798850969490,
       "attributionEnd": null,
       "toolsUsed": [
         "site-071:line2:station1:nutrunner1"
@@ -31,7 +31,7 @@
           "members": {
             "nutrunner1-torque": {
               "observedPeriods": 60,
-              "missingPeriods": 0,
+              "missingPeriods": 1,
               "badSlots": 0
             }
           },
@@ -43,7 +43,7 @@
           "members": {
             "nutrunner2-torque": {
               "observedPeriods": 60,
-              "missingPeriods": 0,
+              "missingPeriods": 1,
               "badSlots": 0
             }
           },
@@ -62,8 +62,8 @@
       },
       "unitId": "UNIT0000000000002",
       "station": "site-071:line2:station1",
-      "enter": 1794805232858,
-      "leave": 1794805292855,
+      "enter": 1798851089492,
+      "leave": 1798851149489,
       "attributionEnd": null,
       "toolsUsed": [
         "site-071:line2:station1:nutrunner2"
@@ -112,8 +112,8 @@
       },
       "unitId": "UNIT0000000000003",
       "station": "site-071:line2:station1",
-      "enter": 1794805412860,
-      "leave": 1794805472851,
+      "enter": 1798851269488,
+      "leave": 1798851329487,
       "attributionEnd": null,
       "toolsUsed": [
         "site-071:line2:station1:nutrunner1",
@@ -122,6 +122,7 @@
       "finalStatus": "insufficient",
       "insufficiencyReasons": [
         "missing-periods",
+        "session-gap",
         "unknown-activity"
       ],
       "retraction": null,
@@ -134,13 +135,13 @@
         "site-071:line2:station1:nutrunner1": {
           "members": {
             "nutrunner1-torque": {
-              "observedPeriods": 41,
-              "missingPeriods": 19,
+              "observedPeriods": 40,
+              "missingPeriods": 20,
               "badSlots": 0
             }
           },
-          "unknownActivityPeriods": 20,
-          "sessionGaps": 0,
+          "unknownActivityPeriods": 21,
+          "sessionGaps": 1,
           "status": "unknown"
         },
         "site-071:line2:station1:nutrunner2": {
@@ -166,8 +167,8 @@
       },
       "unitId": "UNIT0000000000004",
       "station": "site-071:line2:station1",
-      "enter": 1794805592860,
-      "leave": 1794805652859,
+      "enter": 1798851449480,
+      "leave": 1798851509483,
       "attributionEnd": null,
       "toolsUsed": [],
       "finalStatus": "complete",
@@ -183,7 +184,7 @@
           "members": {
             "nutrunner1-torque": {
               "observedPeriods": 60,
-              "missingPeriods": 0,
+              "missingPeriods": 1,
               "badSlots": 0
             }
           },
@@ -195,7 +196,7 @@
           "members": {
             "nutrunner2-torque": {
               "observedPeriods": 60,
-              "missingPeriods": 0,
+              "missingPeriods": 1,
               "badSlots": 0
             }
           },
@@ -214,8 +215,8 @@
       },
       "unitId": "UNIT0000000000001",
       "station": "site-071:line2:station2",
-      "enter": 1794805142852,
-      "leave": 1794805202863,
+      "enter": 1798850999482,
+      "leave": 1798851059486,
       "attributionEnd": null,
       "toolsUsed": [],
       "finalStatus": "complete",
@@ -238,8 +239,8 @@
       },
       "unitId": "UNIT0000000000002",
       "station": "site-071:line2:station2",
-      "enter": 1794805322857,
-      "leave": 1794805382850,
+      "enter": 1798851179487,
+      "leave": 1798851239482,
       "attributionEnd": null,
       "toolsUsed": [],
       "finalStatus": "complete",
@@ -262,8 +263,8 @@
       },
       "unitId": "UNIT0000000000001",
       "station": "site-071:line2:station3",
-      "enter": 1794805232858,
-      "leave": 1794805292855,
+      "enter": 1798851089492,
+      "leave": 1798851149489,
       "attributionEnd": null,
       "toolsUsed": [],
       "finalStatus": "complete",
@@ -286,8 +287,8 @@
       },
       "unitId": "UNIT0000000000002",
       "station": "site-071:line2:station3",
-      "enter": 1794805412860,
-      "leave": 1794805472851,
+      "enter": 1798851269488,
+      "leave": 1798851329487,
       "attributionEnd": null,
       "toolsUsed": [],
       "finalStatus": "complete",
@@ -312,9 +313,9 @@
     "expected-samples/0006.json"
   ],
   "samplesPerFile": 20000,
-  "sampleCount": 125791,
+  "sampleCount": 126184,
   "dispositions": {
-    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1794804985852,\"device\":\"site-071:line2:station1\",\"edge\":\"line2-station1\",\"kind\":\"session-up\"}": {
+    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1798850836892,\"device\":\"site-071:line2:station1\",\"edge\":\"line2-station1\",\"kind\":\"session-up\"}": {
       "topic": "ot.sessions",
       "parts": {
         "event": {
@@ -323,7 +324,7 @@
         }
       }
     },
-    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1794804986375,\"device\":\"site-071:line2:station1:nutrunner1\",\"edge\":\"line2-station1-nutrunner1\",\"kind\":\"session-up\"}": {
+    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1798850838365,\"device\":\"site-071:line2:station1:nutrunner1\",\"edge\":\"line2-station1-nutrunner1\",\"kind\":\"session-up\"}": {
       "topic": "ot.sessions",
       "parts": {
         "event": {
@@ -332,7 +333,7 @@
         }
       }
     },
-    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1794804986895,\"device\":\"site-071:line2:station1:nutrunner2\",\"edge\":\"line2-station1-nutrunner2\",\"kind\":\"session-up\"}": {
+    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1798850839395,\"device\":\"site-071:line2:station1:nutrunner2\",\"edge\":\"line2-station1-nutrunner2\",\"kind\":\"session-up\"}": {
       "topic": "ot.sessions",
       "parts": {
         "event": {
@@ -341,7 +342,7 @@
         }
       }
     },
-    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1794804987403,\"device\":\"site-071:line2:station2\",\"edge\":\"line2-station2\",\"kind\":\"session-up\"}": {
+    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1798850840420,\"device\":\"site-071:line2:station2\",\"edge\":\"line2-station2\",\"kind\":\"session-up\"}": {
       "topic": "ot.sessions",
       "parts": {
         "event": {
@@ -350,7 +351,7 @@
         }
       }
     },
-    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1794804987958,\"device\":\"site-071:line2:station3\",\"edge\":\"line2-station3\",\"kind\":\"session-up\"}": {
+    "{\"atSeq\":1,\"bdSeq\":0,\"birthPublishTs\":1798850841373,\"device\":\"site-071:line2:station3\",\"edge\":\"line2-station3\",\"kind\":\"session-up\"}": {
       "topic": "ot.sessions",
       "parts": {
         "event": {
@@ -359,7 +360,7 @@
         }
       }
     },
-    "{\"atSeq\":1,\"bdSeq\":1,\"birthPublishTs\":1794805451928,\"device\":\"site-071:line2:station1:nutrunner1\",\"edge\":\"line2-station1-nutrunner1\",\"kind\":\"session-up\"}": {
+    "{\"atSeq\":1,\"bdSeq\":1,\"birthPublishTs\":1798851307638,\"device\":\"site-071:line2:station1:nutrunner1\",\"edge\":\"line2-station1-nutrunner1\",\"kind\":\"session-up\"}": {
       "topic": "ot.sessions",
       "parts": {
         "event": {
@@ -368,7 +369,16 @@
         }
       }
     },
-    "{\"atSeq\":248,\"bdSeq\":0,\"birthPublishTs\":1794804986375,\"device\":\"site-071:line2:station1:nutrunner1\",\"edge\":\"line2-station1-nutrunner1\",\"kind\":\"stale-death\"}": {
+    "{\"atSeq\":8,\"bdSeq\":0,\"birthPublishTs\":1798850838365,\"device\":\"site-071:line2:station1:nutrunner1\",\"edge\":\"line2-station1-nutrunner1\",\"kind\":\"session-down\"}": {
+      "topic": "ot.sessions",
+      "parts": {
+        "event": {
+          "disposition": "accepted",
+          "reason": "accepted"
+        }
+      }
+    },
+    "{\"atSeq\":8,\"bdSeq\":0,\"birthPublishTs\":1798850838365,\"device\":\"site-071:line2:station1:nutrunner1\",\"edge\":\"line2-station1-nutrunner1\",\"kind\":\"stale-death\"}": {
       "topic": "ot.sessions",
       "parts": {
         "event": {
@@ -551,11 +561,11 @@
       "assertion": "visit-settlement",
       "station": "site-071:line2:station1",
       "ref": "S1-V1",
-      "at": 1794805832860,
+      "at": 1798851689490,
       "cutA": 15,
       "cutB": 16,
-      "w1A": 1794805832852,
-      "w1B": 1794805833357,
+      "w1A": 1798851689484,
+      "w1B": 1798851689974,
       "atA": "provisional",
       "atB": "complete"
     },
@@ -563,11 +573,11 @@
       "assertion": "visit-settlement",
       "station": "site-071:line2:station2",
       "ref": "S2-V1",
-      "at": 1794805922863,
+      "at": 1798851779486,
       "cutA": 19,
       "cutB": 20,
-      "w1A": 1794805922850,
-      "w1B": 1794805923358,
+      "w1A": 1798851778980,
+      "w1B": 1798851779486,
       "atA": "provisional",
       "atB": "complete"
     },
@@ -575,11 +585,11 @@
       "assertion": "visit-settlement",
       "station": "site-071:line2:station1",
       "ref": "S1-V2",
-      "at": 1794806012855,
-      "cutA": 22,
-      "cutB": 23,
-      "w1A": 1794806012852,
-      "w1B": 1794806013359,
+      "at": 1798851869489,
+      "cutA": 23,
+      "cutB": 24,
+      "w1A": 1798851869487,
+      "w1B": 1798851869978,
       "atA": "provisional",
       "atB": "complete"
     },
@@ -587,11 +597,11 @@
       "assertion": "visit-settlement",
       "station": "site-071:line2:station3",
       "ref": "S3-V1",
-      "at": 1794806012855,
-      "cutA": 23,
-      "cutB": 24,
-      "w1A": 1794806012852,
-      "w1B": 1794806013359,
+      "at": 1798851869489,
+      "cutA": 22,
+      "cutB": 23,
+      "w1A": 1798851869487,
+      "w1B": 1798851869978,
       "atA": "provisional",
       "atB": "complete"
     },
@@ -599,11 +609,11 @@
       "assertion": "visit-settlement",
       "station": "site-071:line2:station2",
       "ref": "S2-V2",
-      "at": 1794806102850,
+      "at": 1798851959482,
       "cutA": 27,
       "cutB": 28,
-      "w1A": 1794806102849,
-      "w1B": 1794806103358,
+      "w1A": 1798851959477,
+      "w1B": 1798851959986,
       "atA": "provisional",
       "atB": "complete"
     },
@@ -611,11 +621,11 @@
       "assertion": "visit-settlement",
       "station": "site-071:line2:station1",
       "ref": "S1-V3",
-      "at": 1794806192851,
-      "cutA": 30,
-      "cutB": 31,
-      "w1A": 1794806192848,
-      "w1B": 1794806193348,
+      "at": 1798852049487,
+      "cutA": 31,
+      "cutB": 32,
+      "w1A": 1798852049478,
+      "w1B": 1798852049985,
       "atA": "insufficient",
       "atB": "insufficient"
     },
@@ -623,11 +633,11 @@
       "assertion": "visit-settlement",
       "station": "site-071:line2:station3",
       "ref": "S3-V2",
-      "at": 1794806192851,
-      "cutA": 31,
-      "cutB": 32,
-      "w1A": 1794806192848,
-      "w1B": 1794806193348,
+      "at": 1798852049487,
+      "cutA": 30,
+      "cutB": 31,
+      "w1A": 1798852049478,
+      "w1B": 1798852049985,
       "atA": "provisional",
       "atB": "complete"
     },
@@ -635,15 +645,15 @@
       "assertion": "visit-settlement",
       "station": "site-071:line2:station1",
       "ref": "S1-V4",
-      "at": 1794806372859,
+      "at": 1798852229483,
       "cutA": 36,
       "cutB": 37,
-      "w1A": 1794806372853,
-      "w1B": 1794806373348,
+      "w1A": 1798852229475,
+      "w1B": 1798852229978,
       "atA": "provisional",
       "atB": "complete"
     }
   ],
-  "settleTargetW": 1794806372859,
+  "settleTargetW": 1798852229483,
   "settledCut": 38
 }

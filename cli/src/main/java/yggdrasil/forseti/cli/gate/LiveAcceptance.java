@@ -20,10 +20,11 @@ import yggdrasil.forseti.core.Json;
  *  <li>Every visit no injection touches is {@code complete}; a capture without injections therefore has every visit complete.</li>
  *  <li>Every touched visit is {@code insufficient} and its {@code insufficiencyReasons} hold the reason of each injection that touches
  *  it: {@code bad-share-exceeded} for a Bad status (3), {@code session-gap} for a killed Muninn (8, its NDEATH a {@code session-down}),
- *  {@code missing-periods} for a host offline (25(a): the bridge makes the death a {@code stale-death}, so no gap is reported and the
- *  absence shows as missing periods). Other reasons may stand beside it.</li>
- *  <li>A host offline (25(a)) also needs the captured session events to show the injection: a {@code stale-death} of its device, no
- *  {@code session-down} for the session it ended, and a {@code session-up} of a newer session of that device.</li>
+ *  both {@code session-gap} and {@code missing-periods} for a host offline (25(a): the newer birth ends the earlier session, and the
+ *  death that comes after it is a {@code stale-death}). Other reasons may stand beside it.</li>
+ *  <li>A host offline (25(a)) also needs the captured session events to show the injection: a {@code stale-death} of its device, a
+ *  {@code session-down} of the session it names, and a {@code session-up} of a newer session of that device with another
+ *  {@code bdSeq}, all of one edge.</li>
  *  </ul>
  *  The windows are declared in the scenario's clock (milliseconds from the drive's start); the runner times its options from its own
  *  start of the drive, a second or two before the first scan the drive commits ({@code T0}). A scenario places its windows well inside
@@ -32,8 +33,9 @@ import yggdrasil.forseti.core.Json;
 final class LiveAcceptance {
     private LiveAcceptance() {}
 
-    /** The insufficiency reason each windowed injection kind causes. */
-    static final Map<String, String> REASONS = Map.of("bad-status", "bad-share-exceeded", "kill-muninn", "session-gap", "host-offline", "missing-periods");
+    /** The insufficiency reasons each windowed injection kind causes. */
+    static final Map<String, List<String>> REASONS = Map.of("bad-status", List.of("bad-share-exceeded"), "kill-muninn", List.of("session-gap"),
+        "host-offline", List.of("missing-periods", "session-gap"));
     static final Set<String> UNWINDOWED = Set.of("bridge-hold", "bridge-source-offset");
 
     /** One visit as the core's last revision states it. */
@@ -84,12 +86,12 @@ final class LiveAcceptance {
             List<String> touchedBy = new ArrayList<>();
             SortedSet<String> needed = new TreeSet<>();
             for (JsonNode i : injections) {
-                String reason = REASONS.get(i.path("kind").asText());
-                if (reason == null || !v.station().equals(i.path("station").asText())) continue;
+                List<String> reasons = REASONS.get(i.path("kind").asText());
+                if (reasons == null || !v.station().equals(i.path("station").asText())) continue;
                 long from = t0 + i.path("from").asLong(), to = t0 + i.path("to").asLong();
                 if (from < (v.leave() == null ? Long.MAX_VALUE : v.leave()) && v.enter() < to) {
                     touchedBy.add(i.path("injection").asText() + " " + i.path("kind").asText());
-                    needed.add(reason);
+                    needed.addAll(reasons);
                 }
             }
             ObjectNode n = out.addObject().put("visit", v.ref()).put("station", v.station()).put("status", v.status());
@@ -106,8 +108,8 @@ final class LiveAcceptance {
         return problems;
     }
 
-    /** Injection 25(a) in the captured session events of {@code device}: a stale-death, no session-down of the session it ended, and
-     *  a session-up of a newer session. */
+    /** Injection 25(a) in the captured session events of {@code device}: a stale-death, a session-down of the session it names, and a
+     *  session-up of a newer session. */
     static List<String> staleDeath(List<JsonNode> sessions, String device) {
         List<String> problems = new ArrayList<>();
         List<JsonNode> stale = new ArrayList<>();
@@ -117,12 +119,12 @@ final class LiveAcceptance {
             long birth = d.path("birthPublishTs").asLong(), bdSeq = d.path("bdSeq").asLong();
             boolean down = false, newer = false;
             for (JsonNode s : sessions) {
-                if (!device.equals(s.path("device").asText())) continue;
+                if (!device.equals(s.path("device").asText()) || !d.path("edge").equals(s.path("edge"))) continue;
                 String kind = s.path("kind").asText();
                 if ("session-down".equals(kind) && s.path("birthPublishTs").asLong() == birth && s.path("bdSeq").asLong() == bdSeq) down = true;
-                if ("session-up".equals(kind) && s.path("birthPublishTs").asLong() > birth) newer = true;
+                if ("session-up".equals(kind) && s.path("birthPublishTs").asLong() > birth && s.path("bdSeq").asLong() != bdSeq) newer = true;
             }
-            if (down) problems.add("host-offline " + device + ": the session that stale-died (bdSeq " + bdSeq + ") also has a session-down");
+            if (!down) problems.add("host-offline " + device + ": the session that stale-died (bdSeq " + bdSeq + ") has no session-down");
             if (!newer) problems.add("host-offline " + device + ": no newer session came up after the stale-death (bdSeq " + bdSeq + ")");
         }
         return problems;

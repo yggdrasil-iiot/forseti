@@ -8,24 +8,31 @@
       "topic" : "spBv1.0/line2/NDEATH/line2-station1-nutrunner1",
       "edge" : "line2-station1-nutrunner1",
       "bdSeq" : 0,
-      "timestamp" : 1794805432175,
-      "receivedAt" : 1794805432180
+      "timestamp" : 1798851288077,
+      "receivedAt" : 1798851288089
     },
     "releasedAfter" : {
       "topic" : "spBv1.0/line2/NBIRTH/line2-station1-nutrunner1",
       "edge" : "line2-station1-nutrunner1",
       "bdSeq" : 1,
-      "timestamp" : 1794805451928,
-      "receivedAt" : 1794805451932
+      "timestamp" : 1798851307638,
+      "receivedAt" : 1798851307668
     },
     "releasedBy" : "next-birth",
     "completed" : true
   } ],
   "stages" : [ ],
-  "frames" : 28619,
+  "frames" : 28708,
+  "held" : {
+    "edges" : 5,
+    "connections" : 6,
+    "births" : 6,
+    "devices" : 6,
+    "losses" : 0
+  },
   "written" : {
-    "run-20261116t045603z.ot.messages" : 28599,
-    "run-20261116t045603z.ot.sessions" : 7
+    "run-20270102t004550z.ot.messages" : 28688,
+    "run-20270102t004550z.ot.sessions" : 8
   },
   "deadLetters" : { },
   "routing" : true,

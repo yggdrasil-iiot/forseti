@@ -67,9 +67,10 @@ class DeathAfterBirthStageTest {
         }
         List<String> evs = sessions(sink).stream().map(DeathAfterBirthStageTest::ev).toList();
         assertEquals(List.of("session-up " + D + " " + B1 + " 0", "session-up " + D2 + " " + B1 + " 0",
+            "session-down " + D + " " + B1 + " 0", "session-down " + D2 + " " + B1 + " 0",
             "stale-death " + D + " " + B1 + " 0", "stale-death " + D2 + " " + B1 + " 0",
-            "session-up " + D + " " + B2 + " 1", "session-up " + D2 + " " + B2 + " 1"), evs, "no session-down, one stale-death per device of the earlier session");
-        JsonNode stale = sessions(sink).get(2);
+            "session-up " + D + " " + B2 + " 1", "session-up " + D2 + " " + B2 + " 1"), evs, "the newer birth ends the earlier session, and its death is one stale-death per device of it");
+        JsonNode stale = sessions(sink).get(4);
         assertEquals(B1 + 2500, stale.path("payload").path("rawPublishTs").asLong(), stale.toString());
         Records.Out last = sink.sent.get(sink.sent.size() - 1);
         assertEquals("ot.messages", last.topic());

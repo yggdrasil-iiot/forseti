@@ -67,7 +67,9 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
   - 8: `--kill-muninn <device>@<atMs>+<downMs>` (`kill -9`, restart with the same edge id);
   - 25(a): `--host-offline <device>@<atMs>+<downMs>` (host STATE offline, then online; the bridge runs with `--hold-death <edge>`,
     its death-after-birth input stage: the edge's host-offline NDEATH reaches the session tracker only after the edge's next NBIRTH,
-    so it is the earlier session's `stale-death` and the newer session stays open; the raw-frame log keeps the wire order);
+    so the newer NBIRTH ends the earlier session as `session-down`, the late
+    NDEATH is its `stale-death`, and the newer session stays open;
+    the raw-frame log keeps the wire order);
   - 3: a scenario `badStatus` entry (`fixtures/live-scenarios/bad-status.json`: nutrunner1 Torque Bad over 30 s of S1-V1);
     plc-stamped attribution: `--attribution plc-stamped`.
   - `<device>` is below the site (`line2:station1:nutrunner1`); `<atMs>` counts from the drive start.
@@ -107,8 +109,9 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
       formula, W2 = W1) and the capture's ground truth (`outcome` `equal`); then the acceptance of the visits against the declared
       injections (`accepted`): with no injection every visit is `complete`; a visit an injection touches (its station, its window
       overlapping the visit) is `insufficient` with the injection's reason (`bad-share-exceeded` for 3, `session-gap` for 8,
-      `missing-periods` for 25(a)), every other visit `complete`; injections 1 and 9 touch no visit; with 25(a) the captured session
-      events also show a `stale-death` of the device, no `session-down` of that session and a newer `session-up`. Exit 0 only when all
+      both `missing-periods` and `session-gap` for 25(a)), every other visit `complete`; injections 1 and 9 touch no visit; with 25(a) the captured session
+      events also show a `session-down` of that session, a `stale-death` of the device and a newer
+      `session-up` with a different `bdSeq` on the same edge. Exit 0 only when all
       hold; the report (no paths, no times) is copied to `recording.compare-report.json`.
   - Teardown (always, also on failure or Ctrl-C): every started process stopped, `docker compose down -v --remove-orphans`; leftover
     processes or containers fail the run.
@@ -129,7 +132,10 @@ bash scripts/run-full-loop-gate.sh --placement dedicated --scenario fixtures/liv
 
 ## Committed recordings (`fixtures/live-recordings/<name>/`)
 
-- The eight runs below are committed together. They were captured at S = 500, M = 250 after a plc-stamped pilot showed no drive
+- The eight runs below are committed together.
+  On 2027-01-02, `host-offline` was replaced with a new run using the same scenario, options, and stack lock. The bridge now writes a
+  `session-down` at the NBIRTH of the next connection, which the acceptance check requires and the earlier recording did not have.
+  The runs were captured at S = 500, M = 250 after a plc-stamped pilot showed no drive
   failure, every visit complete, per device consecutive distinct source timestamps of coherent messages at most 900 ms apart and no
   slot of a visit without a coherent sample.
 - One directory per passed run, copied by `python -I scripts/commit-live-recording.py <run out> <name>` (it refuses a run that did not

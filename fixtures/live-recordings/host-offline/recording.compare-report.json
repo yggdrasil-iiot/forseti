@@ -3,29 +3,29 @@
   "compareReportVersion": 1,
   "recording": "baseline",
   "stream": "line2-dedicated",
-  "manifestSha256": "1f8f52a7eda91e9bd6c993822553e36a44c9a0312c175e2247f6cd374e4d12cb",
+  "manifestSha256": "0dfd428f62a49bb89eb2680030179ca852933fa57449ef64928752e3d8f876f0",
   "outcome": "equal",
   "accepted": true,
   "generation": 1,
   "rulesDigest": "77046cc5b50bcdfbd3c67cdd3e94b40024b6752bc6160eff2975b06c46db7bfb",
   "cuts": 38,
   "cutsCompared": 38,
-  "rowsCompared": 2954942,
-  "dispositionsCompared": 2955450,
+  "rowsCompared": 2962720,
+  "dispositionsCompared": 2963259,
   "differences": 0,
   "oracleDigestMismatches": 0,
   "differencesByTopic": {},
   "keysAtLastCut": {
     "forseti.affected": 0,
     "forseti.affected-sets": 0,
-    "forseti.dispositions-stage1": 125814,
+    "forseti.dispositions-stage1": 126208,
     "forseti.dispositions-stage2": 0,
-    "forseti.samples": 125791,
+    "forseti.samples": 126184,
     "forseti.work-records": 8
   },
   "differenceExamples": [],
   "dispositionCoverage": {
-    "deliveries": 28622,
+    "deliveries": 28712,
     "inputsWithoutDisposition": 0
   },
   "lateness": {
@@ -37,8 +37,8 @@
     "scope": "full",
     "ok": true,
     "visits": 8,
-    "samples": 125791,
-    "identityParts": 125814,
+    "samples": 126184,
+    "identityParts": 126208,
     "incidentSets": 0,
     "transitions": 8,
     "problems": 0,
@@ -71,6 +71,7 @@
         "status": "insufficient",
         "reasons": [
           "missing-periods",
+          "session-gap",
           "unknown-activity"
         ],
         "touchedBy": [

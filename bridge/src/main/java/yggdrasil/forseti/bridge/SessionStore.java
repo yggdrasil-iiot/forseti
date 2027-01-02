@@ -32,7 +32,11 @@ import java.util.function.Consumer;
  *  {@code from} does not follow it, because a value that has not changed for hours would put the whole session outside. The times of such
  *  members are kept as {@link Spot}s, and each is a gap at the next start. So are all members of a session born
  *  in the same millisecond as another of its device, whose birth can close the end at once, and the late
- *  ones of a session that is over, of which the store may not know that any more. */
+ *  ones of a session that is over, of which the store may not know that any more.
+ *
+ *  <p>An end that the NBIRTH of another connection wrote ({@link BridgeCore#endedByNextBirth}) is only added to the events that are sent
+ *  again. It changes nothing else here: not what the file says of the sessions, nor when a checkpoint is complete or a session leaves.
+ *  Where this class says that everything must be acknowledged, it does not count. */
 final class SessionStore {
     /** How often {@code from} is moved up. A crash makes the written end start up to this much, and the time of the acknowledgements, too early. */
     static final long CHECKPOINT_MS = 1_000;
@@ -70,8 +74,9 @@ final class SessionStore {
     /** A session event that may not have reached Kafka. */
     private static final class Waiting {
         final Records.Out record;
-        long number;                     // 0 until it is sent
-        Waiting(Records.Out record) { this.record = record; }
+        final boolean added;             // an end that the NBIRTH of another connection wrote
+        long number;                     // 0 until it is sent; negative when added, so that no checkpoint waits for it
+        Waiting(Records.Out record, boolean added) { this.record = record; this.added = added; }
     }
 
     /** {@code twin}: sessions of more than one {@code bdSeq} were born in its millisecond. */
@@ -89,6 +94,7 @@ final class SessionStore {
     private final ConcurrentSkipListSet<Long> unacknowledged = new ConcurrentSkipListSet<>();
     private long sent, writes, lastCheckpoint = Long.MIN_VALUE;
     private Checkpoint checkpoint;
+    private ObjectNode filed;            // what the file has
     private Map<String, Object> recovered = Map.of();
 
     SessionStore(SessionStoreFile file, Records.Topics topics) { this.file = file; this.topics = topics; }
@@ -143,7 +149,7 @@ final class SessionStore {
 
     /** Before the records of one frame are sent: {@code records} are the core's for it, {@code edges} the edges it can have changed. */
     void before(Set<String> edges, List<Emitted> records, BridgeCore core) {
-        boolean changed = false;
+        boolean changed = false, added = false;
         long end = sent + records.size();
         for (String edge : edges) {
             Set<Key> open = new HashSet<>();
@@ -164,9 +170,10 @@ final class SessionStore {
         }
         for (Emitted e : records) {
             if (e instanceof Emitted.SessionEvent s) {
-                Waiting w = new Waiting(Records.encode(s, topics));
+                Waiting w = new Waiting(Records.encode(s, topics), core.endedByNextBirth(s));
                 waiting.add(w);
                 unsent.add(w);
+                if (w.added) { added = true; continue; }
                 changed = true;
                 if (s.birthPublishTs() == null) continue;
                 Key k = new Key(s.edge(), s.device(), s.birthPublishTs(), s.bdSeq());
@@ -200,7 +207,7 @@ final class SessionStore {
                 }
             }
         }
-        if (changed) write();
+        if (changed) write(); else if (added) writeWaiting();
     }
 
     /** Whether the store must be written for a member at {@code t}. */
@@ -222,9 +229,10 @@ final class SessionStore {
 
     /** One record is sent; what it returns is to run when Kafka has acknowledged it. */
     Runnable sending(Emitted e) {
-        long n = ++sent;
+        Waiting w = e instanceof Emitted.SessionEvent ? unsent.remove() : null;
+        long n = w != null && w.added ? -++sent : ++sent;
         unacknowledged.add(n);
-        if (e instanceof Emitted.SessionEvent) unsent.remove().number = n;
+        if (w != null) w.number = n;
         return () -> unacknowledged.remove(n);
     }
 
@@ -271,9 +279,11 @@ final class SessionStore {
             for (Spot p : s.spots) p.from = Math.min(p.since, p.last);   // written with the next change: too early does no harm
         }
         changed |= sessions.values().removeIf(s -> s.over && acknowledged(s.last));
-        changed |= waiting.removeIf(w -> w.number != 0 && !unacknowledged.contains(w.number));
+        Set<Boolean> gone = new HashSet<>();   // of each kind; each event is looked at once, because it can be acknowledged meanwhile
+        waiting.removeIf(w -> w.number != 0 && !unacknowledged.contains(w.number) && (gone.add(w.added) || true));
+        changed |= gone.contains(false);
         checkpoint = null;
-        if (changed) write();
+        if (changed) write(); else if (!gone.isEmpty()) writeWaiting();
     }
 
     private boolean acknowledged(long number) {
@@ -284,8 +294,7 @@ final class SessionStore {
     private void write() {
         waiting.removeIf(w -> w.number != 0 && !unacknowledged.contains(w.number));
         ObjectNode n = JSON.createObjectNode();
-        ArrayNode w = n.putArray("waiting"), g = n.putArray("gaps"), s = n.putArray("sessions");
-        for (Waiting x : waiting) w.addObject().put("key", x.record.key()).put("value", new String(x.record.value(), StandardCharsets.UTF_8));
+        ArrayNode g = n.putArray("gaps"), s = n.putArray("sessions");
         for (List<BridgeCore.OpenGap> l : gaps.values()) for (BridgeCore.OpenGap x : l) {
             ObjectNode o = put(g.addObject(), new Key(x.edge(), x.device(), x.birth(), x.bdSeq())).put("atSeq", x.atSeq()).put("missing", x.missing()).put("from", x.from());
             if (x.to() != null) o.put("to", x.to());
@@ -298,7 +307,15 @@ final class SessionStore {
         }
         ArrayNode b = n.putArray("born");
         for (Born x : born.values()) put(b.addObject(), x.key).put("twin", x.twin);
-        try { file.write(n); } catch (IOException e) { throw new UncheckedIOException("the session store cannot be written", e); }
+        filed = n;
+        writeWaiting();
+    }
+
+    /** Writes the file with the events that wait now and the rest as it is. */
+    private void writeWaiting() {
+        ArrayNode w = filed.putArray("waiting");
+        for (Waiting x : waiting) w.addObject().put("key", x.record.key()).put("value", new String(x.record.value(), StandardCharsets.UTF_8));
+        try { file.write(filed); } catch (IOException e) { throw new UncheckedIOException("the session store cannot be written", e); }
         writes++;
     }
 
